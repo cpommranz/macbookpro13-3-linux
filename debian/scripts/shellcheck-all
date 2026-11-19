@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run shellcheck on every shell script that gets packaged or runs in DKMS:
+# tools/ (packaged and development tools), debian/scripts/, the DKMS build
+# scripts and the maintainer scripts (templates with @PLACEHOLDERS@ and
+# #DEBHELPER# are checked after a dummy substitution). Used by CI; run from
+# the source tree root. Exit status is shellcheck's.
+set -u
+rc=0
+sc() { shellcheck -x --severity="${SEVERITY:-style}" "$@" || rc=1; }
+
+mapfile -t scripts < <(
+	for f in tools/* debian/scripts/* dkms/*/build.sh dkms/mbp133-dkms-build.sh; do
+		[ -f "$f" ] || continue
+		case "$f" in *.in) continue ;; esac
+		head -n1 "$f" | grep -qE '^#!.*(ba|da)?sh' || [ "${f##*.}" = sh ] && echo "$f"
+	done
+)
+sc "${scripts[@]}"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for f in debian/scripts/*.postinst.in debian/scripts/*.prerm.in debian/scripts/*.postrm.in \
+	 debian/*.postinst debian/*.prerm debian/*.postrm debian/*.preinst; do
+	[ -f "$f" ] || continue
+	out="$tmp/$(basename "$f" .in)"
+	sed -e 's/#DEBHELPER#/:/' -e 's/@[A-Z_]*@/placeholder/g' "$f" > "$out"
+	(cd "$tmp" && shellcheck -s sh --severity="${SEVERITY:-style}" "$(basename "$out")") ||
+		{ echo "  ^ in $f"; rc=1; }
+done
+exit "$rc"

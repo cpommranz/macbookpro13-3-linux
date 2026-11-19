@@ -1,0 +1,44 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH 1/4] thunderbolt: Add device links for Alpine Ridge on Apple systems
+
+tb_apple_add_links() makes the tunneled PCIe downstream ports consumers
+of the NHI, so that the PM core suspends them before the NHI and resumes
+them only after the software connection manager has re-established the
+PCIe tunnels. It only lists the Thunderbolt 1 and 2 controllers, so on
+Macs with Alpine Ridge (e.g. MacBookPro13,x) the driver warns
+
+  thunderbolt 0000:06:00.0: device links to tunneled native ports are missing!
+
+and on resume the ports behind the tunnels (e.g. a dock) are resumed
+before their tunnel exists ("not ready 1023ms after resume; giving up").
+During suspend they are also saved after the NHI has put the routers to
+sleep, so the PCI core saves all ones as their config space.
+
+Apple systems with Alpine Ridge use the software connection manager as
+well, so add the Alpine Ridge NHIs to the list.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff --git a/drivers/thunderbolt/tb.c b/drivers/thunderbolt/tb.c
+--- a/drivers/thunderbolt/tb.c
++++ b/drivers/thunderbolt/tb.c
+@@ -13,6 +13,7 @@
+ #include <linux/platform_data/x86/apple.h>
+ #include <linux/pci.h>
+ 
++#include "nhi.h"
+ #include "tb.h"
+ #include "tb_regs.h"
+ #include "tunnel.h"
+@@ -3440,6 +3441,11 @@
+ 	case PCI_DEVICE_ID_INTEL_CACTUS_RIDGE_4C:
+ 	case PCI_DEVICE_ID_INTEL_FALCON_RIDGE_2C_NHI:
+ 	case PCI_DEVICE_ID_INTEL_FALCON_RIDGE_4C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_2C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_4C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_LP_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_C_4C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_C_2C_NHI:
+ 		break;
+ 	default:
+ 		return false;

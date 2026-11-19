@@ -1,0 +1,7 @@
+# Installed by mbp133-dkms-common. DKMS only checks that this file exists.
+#
+# With it, a DKMS module that fails to build does not make the package
+# installation, unattended-upgrades or a kernel upgrade fail; the affected
+# kernel keeps its stock in-tree module. On machines maintained by
+# unattended-upgrades a broken apt state is worse than a missing fix. Check `dkms status` or `mbp-report` to see
+# which modules are not installed for a kernel.

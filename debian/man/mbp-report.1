@@ -1,0 +1,34 @@
+.TH MBP-REPORT 1 "2026-11-15" "mbp133-support" "User Commands"
+.SH NAME
+mbp-report \- diagnostic report for MacBookPro13,3 laptops
+.SH SYNOPSIS
+.B mbp-report
+.RB [ \-o
+.IR file ]
+.SH DESCRIPTION
+.B mbp-report
+prints a read-only summary of the state of a MacBookPro13,3 running the
+mbp133-support packages: package and kernel versions, whether the
+linux-source package matches the running kernel (the DKMS version guard),
+DKMS status, which build of each relevant kernel module is loaded (DKMS,
+stock or stale), GPUs with their boot_vga flag and mutter udev tags, the
+gpu-power-prefs firmware variable, the suspend mode, Thunderbolt
+controllers, Wi-Fi driver options, and a summary of kernel
+warnings of the current boot.
+.PP
+Run it with
+.B sudo
+to include the DKMS modules in the initramfs and the gmux state.
+The report contains no passwords, network names or MAC addresses: the
+permanent Wi-Fi MAC address is only reported as the generic Broadcom default
+or as board-specific, and MAC addresses in kernel log lines are masked, so
+the report is safe to attach to a public bug report.
+.SH OPTIONS
+.TP
+.BI \-o " file"
+Write the report to
+.I file
+instead of standard output.
+.SH SEE ALSO
+.BR mbp-sleeptest (8),
+.BR dkms (8)

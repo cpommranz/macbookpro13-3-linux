@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# prerm for the @NAME@ DKMS package (generated from
+# debian/scripts/dkms-package.prerm.in).
+set -e
+
+case "$1" in
+remove|upgrade|deconfigure)
+	# Remember the kernels the module is installed for: dkms remove below
+	# takes it away from all of them, and on an upgrade the new version is
+	# only rebuilt for the kernel(s) matching linux-source. postrm (remove)
+	# or the new postinst (upgrade) then updates the initramfs of exactly
+	# these kernels, so none keeps the old module in its initramfs while the
+	# file on disk is gone.
+	mkdir -p /run/mbp133
+	dkms status -m @NAME@ -v @VERSION@ 2>/dev/null |
+		sed -n 's/^[^,]*, \([^,]*\), [^:]*: installed.*/\1/p' \
+		> /run/mbp133/@NAME@.kernels || true
+	;;
+esac
+
+#DEBHELPER#
+
+exit 0

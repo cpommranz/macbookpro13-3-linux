@@ -1,0 +1,12 @@
+# Runs mbp133-fixes-check.service once per boot, after the drivers had time to
+# load (amdgpu and brcmfmac are loaded by udev, brcmfmac late).
+[Unit]
+Description=Check the MacBookPro13,3 driver fixes after boot
+ConditionFirmware=smbios-field(product_name = MacBookPro13,3)
+
+[Timer]
+OnBootSec=90s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

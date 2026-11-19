@@ -1,0 +1,167 @@
+# Build the Debian packages and every DKMS module against the current Ubuntu
+# 26.04 kernel (-updates) and the next one (-proposed), so that a kernel update
+# that breaks a patch shows up here days before unattended-upgrades installs
+# it on users' machines. See docs/packaging.md.
+name: packages
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Daily. Ubuntu kernels sit in -proposed for about a week before they are
+    # released to -updates/-security.
+    - cron: "23 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  # The image ships without man pages, docs and recommends; that's fine here.
+  APT_OPTS: -y --no-install-recommends -o Dpkg::Use-Pty=0
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: Install shellcheck
+        run: |
+          apt-get update
+          apt-get install $APT_OPTS git ca-certificates shellcheck
+      # Actions are referenced by tag, not commit SHA (couldn't be verified
+      # offline); pin them as "uses: <action>@<sha> # vX.Y.Z" when possible.
+      - uses: actions/checkout@v4
+      - name: shellcheck tools/, debian/scripts/, DKMS build and maintainer scripts
+        run: debian/scripts/shellcheck-all
+
+  debs:
+    name: debs + lintian
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    outputs:
+      drivers: ${{ steps.drivers.outputs.drivers }}
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install $APT_OPTS git ca-certificates
+
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: Install build dependencies
+        working-directory: src
+        run: |
+          apt-get install $APT_OPTS dpkg-dev lintian
+          apt-get build-dep $APT_OPTS ./
+
+      - name: DKMS drivers in debian/control
+        id: drivers
+        working-directory: src
+        run: |
+          list="$(sed -n 's/^Package: \(.*\)-dkms$/"\1"/p' debian/control | paste -sd, -)"
+          echo "drivers=[$list]" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Build source and binary packages
+        working-directory: src
+        # dh_auto_test also checks that every patch series applies to the
+        # linux-source-7.0.0 in -updates.
+        run: dpkg-buildpackage -us -uc
+
+      - name: Lintian
+        run: lintian --profile ubuntu --info --fail-on error,warning ./*.changes
+
+      - name: Collect
+        run: |
+          mkdir out
+          mv ./*.deb ./*.dsc ./*.tar.* ./*.changes ./*.buildinfo out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debs
+          path: out/
+          retention-days: 14
+
+  dkms:
+    name: ${{ matrix.driver }} (${{ matrix.pocket }})
+    needs: debs
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: ${{ fromJSON(needs.debs.outputs.drivers) }}
+        pocket: [updates, proposed]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: debs
+          path: debs
+
+      - name: Enable resolute-proposed
+        if: matrix.pocket == 'proposed'
+        run: |
+          cat > /etc/apt/sources.list.d/proposed.sources <<'EOF'
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu
+          Suites: resolute-proposed
+          Components: main restricted universe multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+
+      - name: Install kernel headers and linux-source
+        run: |
+          apt-get update
+          target=""
+          [ "${{ matrix.pocket }}" = proposed ] && target="-t resolute-proposed"
+          apt-get install $APT_OPTS $target linux-headers-generic-hwe-26.04 linux-source-7.0.0
+          src="$(dpkg-query -W -f='${Version}' linux-source-7.0.0)"
+          kver="$(ls -d /lib/modules/*/build | sed 's#^/lib/modules/\([^/]*\)/build$#\1#' | sort -V | tail -n1)"
+          echo "linux-source-7.0.0 $src, headers for $kver"
+          case "$src" in
+          "$(echo "$kver" | cut -d- -f1-2)".*) ;;
+          *) echo "::error::linux-source-7.0.0 $src does not match kernel $kver in ${{ matrix.pocket }}"; exit 1 ;;
+          esac
+          echo "KVER=$kver" >> "$GITHUB_ENV"
+          echo "SRCVER=$src" >> "$GITHUB_ENV"
+
+      - name: Install the DKMS package (builds the module)
+        run: |
+          # mbp133-dkms-common makes DKMS build errors non-fatal for apt, so
+          # the result is checked explicitly below.
+          apt-get install $APT_OPTS ./debs/mbp133-dkms-common_*.deb ./debs/${{ matrix.driver }}-dkms_*.deb
+
+      - name: Check the module was built and installed
+        run: |
+          d="${{ matrix.driver }}"
+          ver="$(ls -d /usr/src/$d-* | sed "s#^/usr/src/$d-##")"
+          echo "DKMSVER=$ver" >> "$GITHUB_ENV"
+          dkms status -m "$d"
+          if ! dkms status -m "$d" -v "$ver" -k "$KVER" | grep -q ': installed'; then
+            echo "::error::$d/$ver did not build for $KVER (linux-source $SRCVER, ${{ matrix.pocket }})"
+            exit 1
+          fi
+          for m in /lib/modules/"$KVER"/updates/dkms/*.ko*; do
+            echo "$m: $(modinfo -F vermagic "$m")"
+          done
+
+      - name: Check the version guard skips a mismatched kernel
+        run: |
+          rc=0
+          dkms build -m "${{ matrix.driver }}" -v "$DKMSVER" -k 7.0.0-0-mismatch || rc=$?
+          [ "$rc" = 77 ] || { echo "::error::expected exit status 77 (BUILD_EXCLUSIVE), got $rc"; exit 1; }
+
+      - name: Build log
+        if: failure()
+        run: |
+          for f in /var/lib/dkms/${{ matrix.driver }}/*/build/make.log; do
+            [ -f "$f" ] && { echo "== $f"; tail -n 200 "$f"; }
+          done
+          true

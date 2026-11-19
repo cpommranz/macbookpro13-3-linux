@@ -1,0 +1,44 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH 4/4] thunderbolt: Use a hrtimer sleep for the PCIe tunnel delay at resume
+
+tb_resume_noirq() sleeps 100 ms after re-activating the tunnels so that
+the PCIe links behind them can come up before the PCI core resumes the
+tunneled devices. On a MacBookPro13,3 after suspend-to-idle the log
+shows that msleep(100) returned after less than 1 ms:
+
+  85.778105 thunderbolt 0000:06:00.0: tunnels restarted, sleeping for 100ms
+  85.778569 thunderbolt 0000:06:00.0: resume finished
+  85.784091 xhci_hcd 0000:43:00.0: Controller not ready at resume -19
+
+and the xHCI of the dock behind the PCIe tunnel was not ready yet when
+it resumed. Jiffies may still be catching up with the time spent in
+suspend-to-idle at this point. Use usleep_range(), which is based on
+hrtimers, and log how long the sleep actually took.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff --git a/drivers/thunderbolt/tb.c b/drivers/thunderbolt/tb.c
+--- a/drivers/thunderbolt/tb.c
++++ b/drivers/thunderbolt/tb.c
+@@ -3301,12 +3301,20 @@
+ 		tb_tunnel_activate(tunnel);
+ 	}
+ 	if (!list_empty(&tcm->tunnel_list)) {
++		ktime_t start = ktime_get();
++
+ 		/*
+ 		 * the pcie links need some time to get going.
+ 		 * 100ms works for me...
++		 *
++		 * Use a hrtimer based sleep: right after suspend-to-idle
++		 * msleep(100) was seen to return after less than 1 ms, and
++		 * the PCIe devices behind the tunnel were then not ready
++		 * when their drivers resumed.
+ 		 */
+ 		tb_dbg(tb, "tunnels restarted, sleeping for 100ms\n");
+-		msleep(100);
++		usleep_range(100 * USEC_PER_MSEC, 110 * USEC_PER_MSEC);
++		tb_dbg(tb, "slept %lld ms\n", ktime_ms_delta(ktime_get(), start));
+ 	}
+ 	tb_switch_enter_redrive(tb->root_switch);
+ 	 /* Allow tb_handle_hotplug to progress events */

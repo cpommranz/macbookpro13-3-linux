@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp133-fixes-status: are the patched (DKMS) drivers active in the running kernel?
+#
+#   mbp133-fixes-status [-q] [--log] [module...]
+#
+# Prints one line per module: "<module> <state> <file modprobe would load>".
+# States:
+#   dkms        loaded, and it is the DKMS build in updates/dkms   (fix active)
+#   stock       loaded, and it is the in-tree module               (fix NOT active)
+#   stale       loaded, but neither the DKMS nor the in-tree file matches it
+#               (module rebuilt or package upgraded since boot; reboot pending)
+#   orphan      loaded, matches the in-tree file neither, and there is no DKMS
+#               file at all (an old DKMS build from the initramfs whose module
+#               was removed since; update the initramfs and reboot)
+#   not-loaded  module not loaded
+#   built-in    compiled into the kernel
+# The default modules are the three patched drivers (amdgpu thunderbolt
+# brcmfmac). Exit status 0 if every listed module is "dkms", 1 otherwise.
+#   -q     no output, exit status only
+#   --log  journal mode for mbp133-fixes-check.service: one summary line with
+#          a syslog priority prefix (<6> ok, <4> warning)
+#
+# Installed as /usr/libexec/mbp133/fixes-status; used by mbp133-sleep-mode (deep
+# only if all fixes are active) and by mbp-report.
+set -u
+export LC_ALL=C
+
+quiet=0 log=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	-q) quiet=1 ;;
+	--log) log=1 ;;
+	-h|--help) sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-*) echo "unknown option $1" >&2; exit 2 ;;
+	*) break ;;
+	esac
+	shift
+done
+[ $# -gt 0 ] || set -- amdgpu thunderbolt brcmfmac
+
+kver=$(uname -r)
+mods=/lib/modules/$kver
+
+# srcversion of a module file, "" if none
+srcv() { [ -n "$1" ] && modinfo -F srcversion "$1" 2>/dev/null; }
+
+all=0 summary=
+for m in "$@"; do
+	f=$(modinfo -k "$kver" -n "$m" 2>/dev/null)
+	# file names may use "-" where the module name has "_" (apple-ibridge.ko)
+	n2=${m//_/-}
+	dkms_f=$(find "$mods/updates/dkms" -maxdepth 1 \( -name "$m.ko*" -o -name "$n2.ko*" \) 2>/dev/null | head -n1)
+	if [ "$f" = "(builtin)" ]; then
+		state=built-in
+	elif [ ! -d "/sys/module/$m" ]; then
+		state=not-loaded
+	else
+		lsv=$(cat "/sys/module/$m/srcversion" 2>/dev/null)
+		stock_f=$(find "$mods/kernel" \( -name "$m.ko*" -o -name "$n2.ko*" \) 2>/dev/null | head -n1)
+		if [ -z "$lsv" ]; then
+			state=built-in
+		elif [ -n "$dkms_f" ] && [ "$lsv" = "$(srcv "$dkms_f")" ]; then
+			state=dkms
+		elif [ -n "$stock_f" ] && [ "$lsv" = "$(srcv "$stock_f")" ]; then
+			state=stock
+		elif [ -z "$dkms_f" ]; then
+			state=orphan
+		else
+			state=stale
+		fi
+	fi
+	[ "$state" = dkms ] || all=1
+	summary+=" $m=$state"
+	[ "$quiet" = 1 ] || [ "$log" = 1 ] || printf '%s %s %s\n' "$m" "$state" "${f:-(not found)}"
+done
+
+if [ "$log" = 1 ]; then
+	if [ "$all" = 0 ]; then
+		echo "<6>MacBookPro13,3 driver fixes active for $kver:$summary"
+	else
+		echo "<4>WARNING: MacBookPro13,3 driver fixes NOT active for $kver:$summary." \
+			"Suspend uses s2idle only (no S3). Run 'mbp-report' for details."
+	fi
+fi
+exit "$all"

@@ -1,0 +1,1012 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH 2/4] thunderbolt: Power Apple Alpine Ridge controllers across system sleep
+
+On Macs the OS is responsible for powering the Thunderbolt controller.
+The firmware's _WAK only re-initialises it for non-Darwin OSes, and
+Linux answers _OSI("Darwin"). On a MacBookPro13,3 (two Alpine Ridge
+controllers) every S3 and s2idle cycle loses both controllers:
+
+  pcieport 0000:04:00.0: Unable to change power state from D0 to D3hot, device inaccessible
+  thunderbolt 0000:06:00.0: not ready 1023ms after resume; giving up
+
+The controllers drop off the bus in the NHI's suspend_noirq, right after
+TB_LC_SX_CTRL_SLP is set on the host router, so the PCI core also saves
+all ones as config space of the controllers' own ports.
+
+Handle it with Apple's ACPI methods:
+
+ - s2idle: do not set the LC sleep bit on the Apple host router and do
+   not touch force power. The controllers stay powered, with or without
+   a device attached, and resume normally (the PCI core still runs the
+   upstream port's _PS0 if a Thunderbolt device is attached,
+   apple_pm_s2idle_ps0).
+ - Apple's _PS0 methods take 6-7 s (UPSB) and ~3 s (NHI) per controller,
+   mostly in CIO mailbox writes (CRMW) whose bits are not even set at
+   cold boot, and their busy-waits hold the ACPI interpreter so the two
+   controllers resume one after the other. When a controller is powered
+   and its link is up, mark the upstream port (after S3) and the NHI as
+   D0 for the ACPI core so these are skipped. The helper device resumes
+   asynchronously.
+ - S3: set the LC sleep bit and drop force power with NHI0.SXFP(0) in
+   noirq suspend. A controller with nothing attached comes back by
+   itself. If it does not answer at resume, force power is kept off for
+   10 s and released again (the force power GPIOs directly where known,
+   otherwise the upstream port's _PS0), before the PCI core resumes the
+   upstream port. This uses a small device below the root port that is a
+   supplier of the upstream port, so that its noirq callbacks run between
+   the two.
+ - A copy of the config space of the controller's own functions is taken
+   in the late suspend phase and used when the saved state is all ones.
+ - A controller with a device attached does not survive S3: the USB-C
+   port keeps it powered and its PCIe link never comes back while the
+   device is plugged. Its functions are flagged disconnected so resume
+   does not wait for them, the hierarchy is removed after resume (which
+   unregisters the Thunderbolt domain) and the controller is power-cycled
+   in the background (30 s, doubling up to 10 min) until it answers, i.e.
+   once the device was unplugged, and then rescanned.
+
+Parameters (read-only at runtime unless noted): apple_pm,
+apple_pm_suspend_off and apple_host_lc_sleep (0 never, 1 always, 2 S3
+only), apple_pm_s2idle_ps0 (writable, only read in noirq resume).
+
+Downstream only: it relies on PCI/ACPI/PM core internals listed at the
+top of apple.c.
+
+Prior art: Lukas Wunner's "Runtime PM for Thunderbolt on Macs" (2016/17)
+used XRPE/TRPE through a dev_pm_domain on the upstream bridge for
+runtime PM of older controllers.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+--- /dev/null
++++ b/drivers/thunderbolt/apple.c
+@@ -0,0 +1,857 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Power management of Apple Thunderbolt 3 (Alpine Ridge) controllers
++ *
++ * On Macs the operating system is responsible for powering the
++ * Thunderbolt controller.  The firmware only does it at cold boot and,
++ * for non-Darwin operating systems, from _WAK.  Linux answers
++ * _OSI("Darwin"), so after S3 nobody powers the controller back up: it
++ * is gone by the time the PCI core resumes its upstream port, and the
++ * software connection manager fails to resume.
++ *
++ * What works on a MacBookPro13,3 (2016 15"):
++ *
++ *  - suspend-to-idle: leave the controllers alone.  They stay powered,
++ *    with or without a device attached.
++ *  - S3 with nothing attached to a controller: set the host router's
++ *    link controller sleep bit, drop force power with Apple's
++ *    NHI0.SXFP(0) at suspend, and the controller comes back by itself at
++ *    resume.  If it does not, keep force power off for ~10 s, release it
++ *    and wait for the upstream port.
++ *  - S3 with a device attached: not supported.  The USB-C port keeps the
++ *    controller powered whatever force power says, and its PCIe link
++ *    never comes back until the device is unplugged.  Its PCI functions
++ *    are then flagged disconnected so that resume does not wait for them,
++ *    and after resume the hierarchy is removed (so that user space forgets
++ *    the domain) and the controller is power-cycled in the background
++ *    until it answers again, i.e. after the device was unplugged, and
++ *    then rescanned.
++ *
++ * A tiny device below the root port that is a supplier of the upstream
++ * port gets its noirq callbacks between the root port's and the upstream
++ * port's.  The PCI core saves the config space of the controller's own
++ * ports in their noirq suspend callbacks, after the NHI has put the host
++ * router to sleep, when the controller may already be gone, so a copy is
++ * taken in the late suspend phase and used if the saved state is all
++ * ones.
++ *
++ * DOWNSTREAM ONLY (thunderbolt-mbp133).  This file relies on PCI, ACPI and
++ * PM core internals that are not an API.  Re-check them on every kernel
++ * update:
++ *  - writing struct acpi_device::power.state to make acpi_device_set_power()
++ *    skip Apple's _PS0 (works because these devices have no _PSC);
++ *  - writing struct pci_dev::error_state (pci_dev_set_disconnected() is
++ *    not exported), ::skip_bus_pm, ::state_saved and reading
++ *    ::saved_config_space;
++ *  - pci_pm_resume_noirq() only waiting for the secondary bus of bridges
++ *    that were in D3cold, and pci_power_up() asking the platform for D0
++ *    before it checks for a disconnected device;
++ *  - the PM core ordering noirq callbacks of a bus-less device by its
++ *    parent and a DL_FLAG_STATELESS device link;
++ *  - pm_suspend_via_firmware()/pm_suspend_no_platform() telling S3 from
++ *    suspend-to-idle;
++ *  - Apple's ACPI: NHI0.SXFP, UPSB._PS0, \_SB.GGDV/SGDI and the GPIO pad
++ *    numbers of the MacBookPro13,3, the root port's LTSSM register.
++ */
++
++#include <linux/acpi.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/dmi.h>
++#include <linux/ktime.h>
++#include <linux/moduleparam.h>
++#include <linux/pci.h>
++#include <linux/platform_data/x86/apple.h>
++#include <linux/slab.h>
++#include <linux/suspend.h>
++#include <linux/workqueue.h>
++
++#include "nhi.h"
++#include "tb.h"
++
++/*
++ * All parameters except apple_pm_s2idle_ps0 are read in several PM phases
++ * (late suspend, noirq suspend, noirq resume, complete) and at probe, so
++ * they are read-only at runtime; set them on the kernel command line or
++ * with modprobe.  apple_pm_s2idle_ps0 is only read in noirq resume.
++ */
++static bool apple_pm = true;
++module_param(apple_pm, bool, 0444);
++MODULE_PARM_DESC(apple_pm,
++		 "Apple Alpine Ridge power management across system sleep (default: true)");
++
++static int apple_pm_suspend_off = 2;
++module_param(apple_pm_suspend_off, int, 0444);
++MODULE_PARM_DESC(apple_pm_suspend_off,
++		 "drop controller force power at suspend: 0 = never, 1 = always, 2 = only for S3 (default: 2)");
++
++static int apple_host_lc_sleep = 2;
++module_param(apple_host_lc_sleep, int, 0444);
++MODULE_PARM_DESC(apple_host_lc_sleep,
++		 "set the link controller sleep bit of the Apple host router on suspend: 0 = never, 1 = always, 2 = only for S3 (default: 2)");
++
++static bool apple_pm_s2idle_ps0 = true;
++module_param(apple_pm_s2idle_ps0, bool, 0644);
++MODULE_PARM_DESC(apple_pm_s2idle_ps0,
++		 "let the PCI core run Apple's _PS0 of the upstream port after suspend-to-idle if a Thunderbolt device is attached (default: true)");
++
++/* Force power off time for a power cycle; 3 s was not enough */
++#define TB_APPLE_PM_OFF_MS		10000
++/* Time for the upstream port to answer after force power is released */
++#define TB_APPLE_PM_ON_TIMEOUT_MS	3000
++/* Background recovery: first retry interval, doubled up to the maximum */
++#define TB_APPLE_PM_REVIVE_MIN_S	30
++#define TB_APPLE_PM_REVIVE_MAX_S	600
++
++/* Root port (Skylake PEG) config register with the LTSSM state in 3:0 */
++#define TB_APPLE_ROOT_PORT_LTSSM	0xc74
++#define TB_APPLE_ROOT_PORT_LTSSM_MASK	GENMASK(3, 0)
++
++/* MacBookPro13,3 power GPIO pads, see tb_apple_pm_find_gpios() */
++#define TB_APPLE_MBP133_PEG1_FORCE_PWR	0x01070004
++#define TB_APPLE_MBP133_PEG1_XHCI_PWR	0x01070007
++#define TB_APPLE_MBP133_PEG2_FORCE_PWR	0x01070005
++#define TB_APPLE_MBP133_PEG2_XHCI_PWR	0x01070008
++
++#define TB_APPLE_PM_MAX_SNAPSHOTS	16
++
++/**
++ * struct tb_apple_pm_hw - What is needed to power a controller
++ * @root: Root port the controller is attached to
++ * @upstream: PCIe upstream port of the controller
++ * @upsb: ACPI companion of @upstream (has _PS0)
++ * @nhi_adev: ACPI companion of the NHI
++ * @nhi: The NHI
++ * @nhi0: ACPI handle of the NHI (has SXFP)
++ * @gpio_fp: Force power GPIO, 0 if unknown
++ * @gpio_xhci: xHCI power GPIO
++ */
++struct tb_apple_pm_hw {
++	struct pci_dev *root;
++	struct pci_dev *upstream;
++	struct acpi_device *upsb;
++	struct acpi_device *nhi_adev;
++	struct pci_dev *nhi;
++	acpi_handle nhi0;
++	u32 gpio_fp;
++	u32 gpio_xhci;
++};
++
++/**
++ * struct tb_apple_pm_snapshot - Config space copy of one PCI device
++ * @pdev: PCI device
++ * @state: Its config space as saved in the late suspend phase
++ */
++struct tb_apple_pm_snapshot {
++	struct pci_dev *pdev;
++	struct pci_saved_state *state;
++};
++
++/**
++ * struct tb_apple_pm - Apple Thunderbolt power management instance
++ * @dev: Device below the root port, supplier of the upstream port
++ * @hw: Controller
++ * @link: Device link from the upstream port to @dev
++ * @dead: The controller could not be powered on at resume
++ * @nsnap: Number of valid entries in @snap
++ * @snap: Config space copies of the controller's own PCI functions
++ */
++struct tb_apple_pm {
++	struct device dev;
++	struct tb_apple_pm_hw hw;
++	struct device_link *link;
++	bool dead;
++	unsigned int nsnap;
++	struct tb_apple_pm_snapshot snap[TB_APPLE_PM_MAX_SNAPSHOTS];
++};
++
++/**
++ * struct tb_apple_pm_revive - Background recovery of a lost controller
++ * @hw: Controller (own references)
++ * @work: Power cycle state machine
++ * @powered_off: Force power is currently off (next step: power on)
++ * @attempts: Number of power cycles so far
++ * @interval_s: Current time between power cycles
++ * @node: Entry in tb_apple_pm_revive_list
++ */
++struct tb_apple_pm_revive {
++	struct tb_apple_pm_hw hw;
++	struct delayed_work work;
++	bool powered_off;
++	unsigned int attempts;
++	unsigned int interval_s;
++	struct list_head node;
++};
++
++/*
++ * Protects tb_apple_pm_revive_list and tb_apple_pm_stopping.  Once
++ * tb_apple_pm_stopping is set the works no longer free themselves; module
++ * unload cancels and frees them.
++ */
++static LIST_HEAD(tb_apple_pm_revive_list);
++static DEFINE_MUTEX(tb_apple_pm_revive_lock);
++static bool tb_apple_pm_stopping;
++
++static inline struct tb_apple_pm *to_tb_apple_pm(struct device *dev)
++{
++	return container_of(dev, struct tb_apple_pm, dev);
++}
++
++static bool tb_apple_pm_mode(int mode)
++{
++	return mode == 1 || (mode == 2 && pm_suspend_via_firmware());
++}
++
++static u32 tb_apple_pm_read_id(struct tb_apple_pm_hw *hw)
++{
++	u32 id = ~0;
++
++	/* Bypass the pci_dev accessors, it may be flagged disconnected */
++	pci_bus_read_config_dword(hw->upstream->bus, hw->upstream->devfn,
++				  PCI_VENDOR_ID, &id);
++	return id;
++}
++
++static int tb_apple_pm_gpio(const char *method, u32 gpio, unsigned long long *val)
++{
++	union acpi_object arg = {
++		.integer = { .type = ACPI_TYPE_INTEGER, .value = gpio },
++	};
++	struct acpi_object_list args = { .count = 1, .pointer = &arg };
++	char path[16];
++
++	snprintf(path, sizeof(path), "\\_SB.%s", method);
++	if (!val)
++		return ACPI_FAILURE(acpi_evaluate_object(NULL, path, &args, NULL)) ?
++		       -EIO : 0;
++	if (ACPI_FAILURE(acpi_evaluate_integer(NULL, path, &args, val)))
++		return -EIO;
++	return 0;
++}
++
++/* GGDV() is 1 when the pad is an input, i.e. force power is on */
++static bool tb_apple_pm_gpios_on(struct tb_apple_pm_hw *hw)
++{
++	unsigned long long dir;
++
++	return hw->gpio_fp && !tb_apple_pm_gpio("GGDV", hw->gpio_fp, &dir) && dir;
++}
++
++static void tb_apple_pm_log_link(struct device *dev, struct tb_apple_pm_hw *hw,
++				 const char *when)
++{
++	u16 lnksta = 0;
++	u32 ltsm = ~0;
++
++	pcie_capability_read_word(hw->root, PCI_EXP_LNKSTA, &lnksta);
++	pci_read_config_dword(hw->root, TB_APPLE_ROOT_PORT_LTSSM, &ltsm);
++	dev_info(dev, "%s: GPIOs %s, root port LnkSta %#06x LTSSM %#x, upstream id %08x\n",
++		 when, tb_apple_pm_gpios_on(hw) ? "on" : "off", lnksta,
++		 (u32)(ltsm & TB_APPLE_ROOT_PORT_LTSSM_MASK), tb_apple_pm_read_id(hw));
++}
++
++/*
++ * ktime and hrtimer based: right after suspend-to-idle jiffies may still
++ * be catching up with the time spent asleep.
++ */
++static bool tb_apple_pm_wait_id(struct tb_apple_pm_hw *hw, unsigned int ms)
++{
++	ktime_t timeout = ktime_add_ms(ktime_get(), ms);
++
++	for (;;) {
++		if (!PCI_POSSIBLE_ERROR(tb_apple_pm_read_id(hw)))
++			return true;
++		if (ktime_after(ktime_get(), timeout))
++			return false;
++		usleep_range(5000, 10000);
++	}
++}
++
++static void tb_apple_pm_power_off(struct tb_apple_pm_hw *hw)
++{
++	acpi_execute_simple_method(hw->nhi0, "SXFP", 0);
++}
++
++/*
++ * Release force power and wait for the upstream port.  Apple's _PS0
++ * (PCED) does the same with fixed sleeps and up to 11 link retries
++ * (7 s for a cold controller, 35 s when the link does not come up), so
++ * it is only used when the GPIOs are not known.
++ */
++static bool tb_apple_pm_power_on(struct tb_apple_pm_hw *hw)
++{
++	if (!hw->gpio_fp) {
++		acpi_evaluate_object(hw->upsb->handle, "_PS0", NULL, NULL);
++		return tb_apple_pm_wait_id(hw, TB_APPLE_PM_ON_TIMEOUT_MS);
++	}
++
++	tb_apple_pm_gpio("SGDI", hw->gpio_fp, NULL);
++	tb_apple_pm_gpio("SGDI", hw->gpio_xhci, NULL);
++	pcie_capability_clear_word(hw->root, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_LD);
++	if (tb_apple_pm_wait_id(hw, TB_APPLE_PM_ON_TIMEOUT_MS / 2))
++		return true;
++	pcie_capability_set_word(hw->root, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_RL);
++	return tb_apple_pm_wait_id(hw, TB_APPLE_PM_ON_TIMEOUT_MS / 2);
++}
++
++static void tb_apple_pm_free_snapshots(struct tb_apple_pm *pm)
++{
++	unsigned int i;
++
++	for (i = 0; i < pm->nsnap; i++) {
++		kfree(pm->snap[i].state);
++		pci_dev_put(pm->snap[i].pdev);
++	}
++	pm->nsnap = 0;
++}
++
++/*
++ * Take a copy of the current config space of @pdev without changing
++ * what the PCI core has saved for it.
++ */
++static int tb_apple_pm_snapshot_one(struct pci_dev *pdev, void *data)
++{
++	struct tb_apple_pm *pm = data;
++	struct pci_dev *upstream = pm->hw.upstream;
++	struct pci_saved_state *old, *snap;
++	bool was_saved = pdev->state_saved;
++	bool dead;
++
++	/* Only the controller's own functions, not what is tunneled */
++	if (pdev != upstream && pdev->bus != upstream->subordinate &&
++	    pdev->bus->parent != upstream->subordinate)
++		return 0;
++	if (pm->nsnap >= ARRAY_SIZE(pm->snap)) {
++		dev_warn_once(&pm->dev, "more than %zu PCI functions, %s not saved\n",
++			      ARRAY_SIZE(pm->snap), pci_name(pdev));
++		return 0;
++	}
++
++	old = pci_store_saved_state(pdev);
++	pci_save_state(pdev);
++	dead = PCI_POSSIBLE_ERROR(pdev->saved_config_space[0]);
++	snap = dead ? NULL : pci_store_saved_state(pdev);
++	pci_load_saved_state(pdev, old);
++	pdev->state_saved = was_saved;
++	kfree(old);
++
++	if (!snap)
++		return 0;
++
++	pm->snap[pm->nsnap].pdev = pci_dev_get(pdev);
++	pm->snap[pm->nsnap].state = snap;
++	pm->nsnap++;
++	return 0;
++}
++
++static int tb_apple_pm_suspend_late(struct device *dev)
++{
++	struct tb_apple_pm *pm = to_tb_apple_pm(dev);
++
++	tb_apple_pm_free_snapshots(pm);
++	pm->dead = false;
++	if (!apple_pm)
++		return 0;
++
++	tb_apple_pm_snapshot_one(pm->hw.upstream, pm);
++	if (pm->hw.upstream->subordinate)
++		pci_walk_bus(pm->hw.upstream->subordinate,
++			     tb_apple_pm_snapshot_one, pm);
++	dev_dbg(dev, "saved config space of %u PCI functions\n", pm->nsnap);
++	return 0;
++}
++
++static void tb_apple_pm_fixup_saved_state(struct tb_apple_pm *pm, bool cycled)
++{
++	unsigned int i;
++
++	for (i = 0; i < pm->nsnap; i++) {
++		struct pci_dev *pdev = pm->snap[i].pdev;
++
++		if (!pdev->state_saved ||
++		    PCI_POSSIBLE_ERROR(pdev->saved_config_space[0])) {
++			pci_dbg(pdev, "using config space copy from late suspend\n");
++			pci_load_saved_state(pdev, pm->snap[i].state);
++		}
++		/* Left in D0 during suspend-to-idle, but powered off since */
++		if (cycled)
++			pdev->skip_bus_pm = false;
++	}
++}
++
++static int tb_apple_pm_mark_dead_one(struct pci_dev *pdev, void *data)
++{
++	struct acpi_device *adev = ACPI_COMPANION(&pdev->dev);
++
++	pdev->error_state = pci_channel_io_perm_failure;
++	/*
++	 * The PCI core still asks the platform for D0 before it notices
++	 * the device is disconnected, and Apple's _PS0 methods then wait
++	 * for the link for up to 35 s.
++	 */
++	if (adev)
++		adev->power.state = ACPI_STATE_D0;
++	return 0;
++}
++
++static int tb_apple_pm_suspend_noirq(struct device *dev)
++{
++	struct tb_apple_pm *pm = to_tb_apple_pm(dev);
++
++	if (!apple_pm || !tb_apple_pm_mode(apple_pm_suspend_off))
++		return 0;
++
++	dev_dbg(dev, "suspend: dropping force power\n");
++	tb_apple_pm_power_off(&pm->hw);
++	return 0;
++}
++
++/*
++ * Apple's _PS0 methods are slow:
++ *  - UPSB._PS0 (PCED) disables and retrains the root port link because
++ *    the root port went through _PS3, then sets bits in two router
++ *    registers through a CIO mailbox (CRMW, up to 5 tries with 250 ms
++ *    busy-wait timeouts each).  Those bits are not set even at cold boot,
++ *    so this apparently never succeeds.  6-7 s per controller.
++ *  - NHI0._PS0 waits for the NHI and then does the same for another
++ *    register (CTBT).  ~3 s.
++ * Their busy-waits (Stall) also hold the ACPI interpreter, so the two
++ * controllers end up resuming one after the other.
++ *
++ * When the controller is powered and its link is up, the PCI core's
++ * own waits are enough, so tell the ACPI core that the devices are in D0
++ * already.  After suspend-to-idle UPSB._PS0 still runs by default when a
++ * Thunderbolt device is attached.
++ */
++static void tb_apple_pm_skip_ps0(struct device *dev, struct tb_apple_pm_hw *hw,
++				 bool upsb, bool nhi)
++{
++	if (upsb && hw->upsb->power.state != ACPI_STATE_D0) {
++		hw->upsb->power.state = ACPI_STATE_D0;
++		dev_dbg(dev, "skipping _PS0 of the upstream port\n");
++	}
++	if (nhi && hw->nhi_adev && hw->nhi_adev->power.state != ACPI_STATE_D0) {
++		hw->nhi_adev->power.state = ACPI_STATE_D0;
++		dev_dbg(dev, "skipping _PS0 of the NHI\n");
++	}
++}
++
++/* Is a Thunderbolt device (router) connected to the host router? */
++static bool tb_apple_pm_has_device(struct tb_apple_pm_hw *hw)
++{
++	struct tb *tb = pci_get_drvdata(hw->nhi);
++	struct tb_port *port;
++
++	if (!tb || !tb->root_switch)
++		return true;
++	tb_switch_for_each_port(tb->root_switch, port) {
++		if (tb_port_has_remote(port))
++			return true;
++	}
++	return false;
++}
++
++static int __tb_apple_pm_resume_noirq(struct device *dev, bool restore)
++{
++	struct tb_apple_pm *pm = to_tb_apple_pm(dev);
++	struct tb_apple_pm_hw *hw = &pm->hw;
++	ktime_t start = ktime_get();
++	bool s2idle = pm_suspend_no_platform();
++	bool up = false;
++
++	if (!apple_pm)
++		return 0;
++
++	if (!PCI_POSSIBLE_ERROR(tb_apple_pm_read_id(hw))) {
++		dev_dbg(dev, "resume: controller is powered\n");
++		goto powered;
++	}
++
++	/* After S3 the firmware sets force power; it may still be booting */
++	if (tb_apple_pm_gpios_on(hw) &&
++	    tb_apple_pm_wait_id(hw, TB_APPLE_PM_ON_TIMEOUT_MS / 3)) {
++		dev_dbg(dev, "resume: controller came up after %lld ms\n",
++			ktime_ms_delta(ktime_get(), start));
++		goto powered;
++	}
++
++	dev_info(dev, "resume: %s does not answer, power-cycling the controller\n",
++		 pci_name(hw->upstream));
++	tb_apple_pm_power_off(hw);
++	msleep(TB_APPLE_PM_OFF_MS);
++	up = tb_apple_pm_power_on(hw);
++	if (!up) {
++		tb_apple_pm_log_link(dev, hw, "resume failed");
++		dev_warn(dev, "controller lost; unplug the device from this side, it will come back once it is unplugged\n");
++		tb_apple_pm_mark_dead_one(hw->upstream, NULL);
++		if (hw->upstream->subordinate)
++			pci_walk_bus(hw->upstream->subordinate,
++				     tb_apple_pm_mark_dead_one, NULL);
++		pm->dead = true;
++		return 0;
++	}
++
++	/*
++	 * UPSB._PS0 would only repeat what was done above.  NHI0._PS0
++	 * still runs: it waits for the freshly powered NHI.
++	 */
++	if (hw->gpio_fp)
++		tb_apple_pm_skip_ps0(dev, hw, true, false);
++	dev_info(dev, "resume: controller back after %lld ms\n",
++		 ktime_ms_delta(ktime_get(), start));
++	goto fixup;
++
++powered:
++	/*
++	 * After suspend-to-idle UPSB._PS0 only runs with a dock attached,
++	 * after S3 never.  NHI0._PS0 never runs here.
++	 */
++	tb_apple_pm_skip_ps0(dev, hw,
++			     !s2idle || !apple_pm_s2idle_ps0 ||
++			     !tb_apple_pm_has_device(hw), true);
++fixup:
++	/* Snapshots are only taken on suspend, not on hibernation */
++	if (!restore)
++		tb_apple_pm_fixup_saved_state(pm, up);
++	dev_dbg(dev, "resume took %lld ms\n", ktime_ms_delta(ktime_get(), start));
++	return 0;
++}
++
++static int tb_apple_pm_resume_noirq(struct device *dev)
++{
++	return __tb_apple_pm_resume_noirq(dev, false);
++}
++
++static int tb_apple_pm_restore_noirq(struct device *dev)
++{
++	return __tb_apple_pm_resume_noirq(dev, true);
++}
++
++static void tb_apple_pm_put_hw(struct tb_apple_pm_hw *hw)
++{
++	pci_dev_put(hw->upstream);
++	pci_dev_put(hw->root);
++	acpi_dev_put(hw->upsb);
++	acpi_dev_put(hw->nhi_adev);
++	pci_dev_put(hw->nhi);
++}
++
++static void tb_apple_pm_get_hw(struct tb_apple_pm_hw *dst,
++			       const struct tb_apple_pm_hw *src)
++{
++	*dst = *src;
++	pci_dev_get(dst->root);
++	pci_dev_get(dst->upstream);
++	acpi_dev_get(dst->upsb);
++	acpi_dev_get(dst->nhi_adev);
++	pci_dev_get(dst->nhi);
++}
++
++/*
++ * Background recovery: remove the dead hierarchy (the NHI goes away, so
++ * the Thunderbolt domain and its devices are unregistered), then power
++ * cycle the controller, first after 30 s, then at doubling intervals up to
++ * 10 min.  While a device is attached this has no effect; once it is
++ * unplugged the controller comes back and the root port is rescanned.
++ */
++static void tb_apple_pm_revive_work(struct work_struct *work)
++{
++	struct tb_apple_pm_revive *rev =
++		container_of(work, typeof(*rev), work.work);
++	struct tb_apple_pm_hw *hw = &rev->hw;
++	struct device *rdev = &hw->root->dev;
++
++	if (!rev->attempts && !rev->powered_off) {
++		pci_lock_rescan_remove();
++		if (device_is_registered(&hw->upstream->dev)) {
++			dev_info(rdev, "removing lost Thunderbolt controller %s\n",
++				 pci_name(hw->upstream));
++			pci_stop_and_remove_bus_device(hw->upstream);
++		}
++		pci_unlock_rescan_remove();
++	}
++
++	if (!rev->powered_off) {
++		tb_apple_pm_power_off(hw);
++		rev->powered_off = true;
++		queue_delayed_work(system_freezable_wq, &rev->work,
++				   msecs_to_jiffies(TB_APPLE_PM_OFF_MS));
++		return;
++	}
++
++	rev->powered_off = false;
++	rev->attempts++;
++	if (tb_apple_pm_power_on(hw)) {
++		dev_info(rdev, "Thunderbolt controller back after %u power cycles, rescanning\n",
++			 rev->attempts);
++		pci_lock_rescan_remove();
++		if (hw->root->subordinate)
++			pci_rescan_bus(hw->root->subordinate);
++		pci_unlock_rescan_remove();
++		goto done;
++	}
++
++	if (rev->attempts <= 3)
++		dev_info(rdev, "Thunderbolt controller still lost (device attached?), retrying in %u s\n",
++			 rev->interval_s);
++	queue_delayed_work(system_freezable_wq, &rev->work,
++			   secs_to_jiffies(rev->interval_s));
++	rev->interval_s = min(rev->interval_s * 2, TB_APPLE_PM_REVIVE_MAX_S);
++	return;
++
++done:
++	mutex_lock(&tb_apple_pm_revive_lock);
++	if (tb_apple_pm_stopping) {
++		/* tb_apple_pm_exit() owns it now */
++		mutex_unlock(&tb_apple_pm_revive_lock);
++		return;
++	}
++	list_del(&rev->node);
++	mutex_unlock(&tb_apple_pm_revive_lock);
++	tb_apple_pm_put_hw(hw);
++	kfree(rev);
++}
++
++static void tb_apple_pm_complete(struct device *dev)
++{
++	struct tb_apple_pm *pm = to_tb_apple_pm(dev);
++	struct tb_apple_pm_revive *rev;
++
++	if (!pm->dead)
++		return;
++	pm->dead = false;
++
++	rev = kzalloc_obj(*rev);
++	if (!rev)
++		return;
++	tb_apple_pm_get_hw(&rev->hw, &pm->hw);
++	rev->interval_s = TB_APPLE_PM_REVIVE_MIN_S;
++	INIT_DELAYED_WORK(&rev->work, tb_apple_pm_revive_work);
++
++	mutex_lock(&tb_apple_pm_revive_lock);
++	if (tb_apple_pm_stopping) {
++		mutex_unlock(&tb_apple_pm_revive_lock);
++		tb_apple_pm_put_hw(&rev->hw);
++		kfree(rev);
++		return;
++	}
++	list_add_tail(&rev->node, &tb_apple_pm_revive_list);
++	queue_delayed_work(system_freezable_wq, &rev->work, 0);
++	mutex_unlock(&tb_apple_pm_revive_lock);
++}
++
++static const struct dev_pm_ops tb_apple_pm_ops = {
++	.suspend_late = tb_apple_pm_suspend_late,
++	.suspend_noirq = tb_apple_pm_suspend_noirq,
++	.resume_noirq = tb_apple_pm_resume_noirq,
++	/* The boot kernel may have left the controller off */
++	.restore_noirq = tb_apple_pm_restore_noirq,
++	.complete = tb_apple_pm_complete,
++};
++
++static void tb_apple_pm_release(struct device *dev)
++{
++	struct tb_apple_pm *pm = to_tb_apple_pm(dev);
++
++	tb_apple_pm_free_snapshots(pm);
++	tb_apple_pm_put_hw(&pm->hw);
++	kfree(pm);
++}
++
++static const struct device_type tb_apple_pm_type = {
++	.name = "thunderbolt_apple_pm",
++	.pm = &tb_apple_pm_ops,
++	.release = tb_apple_pm_release,
++};
++
++static void tb_apple_pm_remove(void *data)
++{
++	struct tb_apple_pm *pm = data;
++
++	device_link_del(pm->link);
++	device_unregister(&pm->dev);
++}
++
++static bool tb_apple_pm_supported(struct pci_dev *pdev)
++{
++	if (!x86_apple_machine)
++		return false;
++
++	switch (pdev->device) {
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_2C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_4C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_LP_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_C_4C_NHI:
++	case PCI_DEVICE_ID_INTEL_ALPINE_RIDGE_C_2C_NHI:
++		return true;
++	default:
++		return false;
++	}
++}
++
++/*
++ * The force power and xHCI power pads of the 2016 15" MacBook Pro, in
++ * the encoding of Apple's \_SB.SGDI/SGDO/GGDV methods (group << 16 | pad),
++ * as used by SSDT "TbtPEG12": PEG1 (left ports) 0x01070004/0x01070007,
++ * PEG2 (right ports) 0x01070005/0x01070008.  Keyed on DMI because other
++ * Macs use other pads.  Without them Apple's (slow) _PS0 is used to
++ * power on.
++ */
++static void tb_apple_pm_find_gpios(struct tb_apple_pm_hw *hw)
++{
++	acpi_handle root = ACPI_HANDLE(&hw->root->dev);
++	char name[ACPI_NAMESEG_SIZE + 1] = {};
++	struct acpi_buffer buf = { sizeof(name), name };
++
++	if (!root || !dmi_match(DMI_PRODUCT_NAME, "MacBookPro13,3"))
++		return;
++	if (ACPI_FAILURE(acpi_get_name(root, ACPI_SINGLE_NAME, &buf)))
++		return;
++
++	if (!strcmp(name, "PEG1")) {
++		hw->gpio_fp = TB_APPLE_MBP133_PEG1_FORCE_PWR;
++		hw->gpio_xhci = TB_APPLE_MBP133_PEG1_XHCI_PWR;
++	} else if (!strcmp(name, "PEG2")) {
++		hw->gpio_fp = TB_APPLE_MBP133_PEG2_FORCE_PWR;
++		hw->gpio_xhci = TB_APPLE_MBP133_PEG2_XHCI_PWR;
++	}
++}
++
++/**
++ * tb_apple_pm_init() - Set up power management for an Apple controller
++ * @nhi: NHI of the controller
++ *
++ * Does nothing on non-Apple systems, on controllers other than Alpine
++ * Ridge and when the ACPI methods are missing.  The resources are
++ * released automatically when the NHI driver is unbound.
++ */
++void tb_apple_pm_init(struct tb_nhi *nhi)
++{
++	struct device *nhi_dev = &nhi->pdev->dev;
++	struct pci_dev *upstream, *root;
++	struct acpi_device *upsb;
++	struct tb_apple_pm *pm;
++	acpi_handle nhi0;
++	int ret;
++
++	if (!apple_pm || !tb_apple_pm_supported(nhi->pdev))
++		return;
++
++	upstream = pci_upstream_bridge(nhi->pdev);
++	while (upstream && pci_is_pcie(upstream) &&
++	       pci_pcie_type(upstream) != PCI_EXP_TYPE_UPSTREAM)
++		upstream = pci_upstream_bridge(upstream);
++	if (!upstream || !pci_is_pcie(upstream))
++		return;
++
++	root = pci_upstream_bridge(upstream);
++	if (!root || !pci_is_pcie(root) ||
++	    pci_pcie_type(root) != PCI_EXP_TYPE_ROOT_PORT)
++		return;
++
++	nhi0 = ACPI_HANDLE(nhi_dev);
++	upsb = ACPI_COMPANION(&upstream->dev);
++	if (!nhi0 || !upsb || !acpi_has_method(nhi0, "SXFP") ||
++	    !acpi_has_method(upsb->handle, "_PS0")) {
++		dev_info(nhi_dev, "Apple power management: ACPI methods missing, not used\n");
++		return;
++	}
++
++	pm = kzalloc_obj(*pm);
++	if (!pm)
++		return;
++
++	pm->hw.root = pci_dev_get(root);
++	pm->hw.upstream = pci_dev_get(upstream);
++	pm->hw.upsb = acpi_dev_get(upsb);
++	pm->hw.nhi_adev = acpi_dev_get(ACPI_COMPANION(nhi_dev));
++	pm->hw.nhi = pci_dev_get(nhi->pdev);
++	pm->hw.nhi0 = nhi0;
++	tb_apple_pm_find_gpios(&pm->hw);
++
++	device_initialize(&pm->dev);
++	/* Let both controllers resume in parallel */
++	device_enable_async_suspend(&pm->dev);
++	pm->dev.parent = &root->dev;
++	pm->dev.type = &tb_apple_pm_type;
++	dev_set_name(&pm->dev, "%s-apple-pm", pci_name(upstream));
++
++	ret = device_add(&pm->dev);
++	if (ret) {
++		dev_warn(nhi_dev, "Apple power management: cannot add device: %d\n",
++			 ret);
++		put_device(&pm->dev);
++		return;
++	}
++
++	/*
++	 * Make the upstream port a consumer so that the PM core resumes
++	 * it only after we have powered the controller on (and suspends
++	 * it before we power the controller off).
++	 */
++	pm->link = device_link_add(&upstream->dev, &pm->dev, DL_FLAG_STATELESS);
++	if (!pm->link) {
++		dev_warn(nhi_dev, "Apple power management: cannot link to %s\n",
++			 pci_name(upstream));
++		device_unregister(&pm->dev);
++		return;
++	}
++
++	ret = devm_add_action_or_reset(nhi_dev, tb_apple_pm_remove, pm);
++	if (ret)
++		return;
++
++	dev_info(nhi_dev, "Apple power management enabled (%s, %pfw%s)\n",
++		 pci_name(upstream), acpi_fwnode_handle(upsb),
++		 pm->hw.gpio_fp ? "" : ", power on through _PS0");
++}
++
++/**
++ * tb_apple_pm_exit() - Stop background recovery on module unload
++ */
++void tb_apple_pm_exit(void)
++{
++	struct tb_apple_pm_revive *rev, *tmp;
++
++	/*
++	 * After this no work removes itself from the list and no new
++	 * entries are added, so the list can be walked without the lock.
++	 * cancel_delayed_work_sync() also copes with works that re-queue
++	 * themselves.
++	 */
++	mutex_lock(&tb_apple_pm_revive_lock);
++	tb_apple_pm_stopping = true;
++	mutex_unlock(&tb_apple_pm_revive_lock);
++
++	list_for_each_entry_safe(rev, tmp, &tb_apple_pm_revive_list, node) {
++		cancel_delayed_work_sync(&rev->work);
++		list_del(&rev->node);
++		tb_apple_pm_put_hw(&rev->hw);
++		kfree(rev);
++	}
++}
++
++/**
++ * tb_apple_skip_lc_sleep() - Should LC sleep be skipped for this router
++ * @sw: Router that is being suspended
++ *
++ * Setting TB_LC_SX_CTRL_SLP on the host router of an Apple Alpine Ridge
++ * controller makes it drop off the PCIe bus during suspend.  For S3 that
++ * is what lets an empty controller come back by itself; in
++ * suspend-to-idle the controller would be lost, so by default it is only
++ * set when the platform firmware does the suspend.
++ *
++ * Return: %true if the sleep bit must not be set for @sw.
++ */
++bool tb_apple_skip_lc_sleep(struct tb_switch *sw)
++{
++	if (tb_route(sw) || !x86_apple_machine ||
++	    !tb_apple_pm_supported(sw->tb->nhi->pdev))
++		return false;
++	if (tb_apple_pm_mode(apple_host_lc_sleep))
++		return false;
++
++	tb_sw_dbg(sw, "not setting link controller sleep bit\n");
++	return true;
++}
+diff --git a/drivers/thunderbolt/Makefile b/drivers/thunderbolt/Makefile
+--- a/drivers/thunderbolt/Makefile
++++ b/drivers/thunderbolt/Makefile
+@@ -5,7 +5,7 @@
+ thunderbolt-objs += domain.o dma_port.o icm.o property.o xdomain.o lc.o tmu.o usb4.o
+ thunderbolt-objs += usb4_port.o nvm.o retimer.o quirks.o clx.o
+ 
+-thunderbolt-${CONFIG_ACPI} += acpi.o
++thunderbolt-${CONFIG_ACPI} += acpi.o apple.o
+ thunderbolt-$(CONFIG_DEBUG_FS) += debugfs.o
+ thunderbolt-${CONFIG_USB4_KUNIT_TEST} += test.o
+ CFLAGS_test.o += $(DISABLE_STRUCTLEAK_PLUGIN)
+diff --git a/drivers/thunderbolt/nhi.c b/drivers/thunderbolt/nhi.c
+--- a/drivers/thunderbolt/nhi.c
++++ b/drivers/thunderbolt/nhi.c
+@@ -1056,6 +1056,7 @@
+ 	struct pci_dev *pdev = to_pci_dev(dev);
+ 	struct tb *tb = pci_get_drvdata(pdev);
+ 	struct tb_nhi *nhi = tb->nhi;
++	ktime_t start = ktime_get();
+ 	int ret;
+ 
+ 	/*
+@@ -1074,7 +1075,10 @@
+ 		nhi_enable_int_throttling(tb->nhi);
+ 	}
+ 
+-	return tb_domain_resume_noirq(tb);
++	ret = tb_domain_resume_noirq(tb);
++	dev_dbg(dev, "domain resumed in %lld ms\n",
++		ktime_ms_delta(ktime_get(), start));
++	return ret;
+ }
+ 
+ static int nhi_suspend(struct device *dev)
+@@ -1578,6 +1582,7 @@
+ static void __exit nhi_unload(void)
+ {
+ 	pci_unregister_driver(&nhi_driver);
++	tb_apple_pm_exit();
+ 	tb_domain_exit();
+ }
+ 
+diff --git a/drivers/thunderbolt/switch.c b/drivers/thunderbolt/switch.c
+--- a/drivers/thunderbolt/switch.c
++++ b/drivers/thunderbolt/switch.c
+@@ -3669,7 +3669,7 @@
+ 
+ 	if (tb_switch_is_usb4(sw))
+ 		usb4_switch_set_sleep(sw);
+-	else
++	else if (!tb_apple_skip_lc_sleep(sw))
+ 		tb_lc_set_sleep(sw);
+ }
+ 
+diff --git a/drivers/thunderbolt/tb.c b/drivers/thunderbolt/tb.c
+--- a/drivers/thunderbolt/tb.c
++++ b/drivers/thunderbolt/tb.c
+@@ -3534,5 +3534,8 @@
+ 	if (!tb_apple_add_links(nhi) && !tb_acpi_add_links(nhi))
+ 		tb_warn(tb, "device links to tunneled native ports are missing!\n");
+ 
++	/* Apple systems need the OS to power the controller after sleep */
++	tb_apple_pm_init(nhi);
++
+ 	return tb;
+ }
+diff --git a/drivers/thunderbolt/tb.h b/drivers/thunderbolt/tb.h
+--- a/drivers/thunderbolt/tb.h
++++ b/drivers/thunderbolt/tb.h
+@@ -1517,6 +1517,10 @@
+ void tb_acpi_exit(void);
+ int tb_acpi_power_on_retimers(struct tb_port *port);
+ int tb_acpi_power_off_retimers(struct tb_port *port);
++
++void tb_apple_pm_init(struct tb_nhi *nhi);
++bool tb_apple_skip_lc_sleep(struct tb_switch *sw);
++void tb_apple_pm_exit(void);
+ #else
+ static inline bool tb_acpi_add_links(struct tb_nhi *nhi) { return false; }
+ 
+@@ -1530,6 +1534,10 @@
+ static inline void tb_acpi_exit(void) { }
+ static inline int tb_acpi_power_on_retimers(struct tb_port *port) { return 0; }
+ static inline int tb_acpi_power_off_retimers(struct tb_port *port) { return 0; }
++
++static inline void tb_apple_pm_init(struct tb_nhi *nhi) { }
++static inline bool tb_apple_skip_lc_sleep(struct tb_switch *sw) { return false; }
++static inline void tb_apple_pm_exit(void) { }
+ #endif
+ 
+ #ifdef CONFIG_DEBUG_FS

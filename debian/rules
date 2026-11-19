@@ -1,0 +1,68 @@
+#!/usr/bin/make -f
+# Packaging for the macbookpro13-3-linux repository.
+#
+# Every binary package named <driver>-dkms in debian/control is built from
+# dkms/<driver>/ (dkms.conf, build.sh, patches/). Adding a driver only needs a
+# new stanza in debian/control (copy an existing *-mbp133-dkms one) and the
+# Depends in mbp133-support; nothing here is driver specific.
+
+# Kernel series whose linux-source package the DKMS modules build from. Keep in
+# sync with "linux-source-7.0.0" in debian/control.
+KSERIES := 7.0.0
+
+DKMS_PKGS := $(filter %-dkms,$(shell dh_listpackages))
+
+%:
+	dh $@
+
+# Stage each driver: source tree, dkms.conf with the fail-safe guard appended,
+# maintainer scripts and triggers.
+override_dh_auto_build:
+	set -e; for p in $(DKMS_PKGS); do \
+		debian/scripts/dkms-prepare "$$p" "$(KSERIES)"; \
+	done
+
+# Check that every driver's patch series still applies to the linux-source
+# package installed as build dependency (catches rebase breakage on the build
+# servers before users get it). Skipped with DEB_BUILD_OPTIONS=nocheck.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	set -e; for p in $(DKMS_PKGS); do \
+		debian/scripts/dkms-check-patches "dkms/$${p%-dkms}" "$(KSERIES)"; \
+	done
+endif
+
+execute_after_dh_install-indep:
+	set -e; for p in $(DKMS_PKGS); do \
+		d=debian/generated/$$p; \
+		dest="debian/$$p/usr/src/$$(cat $$d/name)-$$(cat $$d/version)"; \
+		mkdir -p "$$dest"; \
+		cp -a $$d/src/. "$$dest/"; \
+	done
+	# helpers in /usr/libexec/mbp133/ (renamed, so not in the .install files)
+	install -D -m 0755 tools/mbp133-sleep-mode debian/mbp133-support/usr/libexec/mbp133/sleep-mode
+	install -D -m 0755 tools/mbp133-fixes-status debian/mbp133-support/usr/libexec/mbp133/fixes-status
+
+override_dh_dkms:
+	set -e; for p in $(DKMS_PKGS); do \
+		dh_dkms -p"$$p" -- "debian/generated/$$p/dkms.conf"; \
+	done
+
+# build.sh (and the shared mbp133-dkms-build.sh it sources) are run by DKMS.
+execute_after_dh_fixperms-indep:
+	set -e; for p in $(DKMS_PKGS); do \
+		find "debian/$$p/usr/src" -type f -name '*.sh' ! -name mbp133-dkms-build.sh -exec chmod 0755 {} +; \
+	done
+
+# mbp133-sleep-mode.service is a oneshot for sleep.target, and
+# mbp133-fixes-check.service is started by its timer after boot: enable the
+# sleep-mode unit and the timer, but start nothing at installation or upgrade
+# (the sleep-mode script only makes sense right before a suspend, the check
+# only after a reboot into the new modules).
+override_dh_installsystemd:
+	dh_installsystemd --no-start
+
+# The systemd units point at /usr/share/doc/mbp133-support/*.md (Documentation=),
+# so keep the Markdown files uncompressed.
+override_dh_compress:
+	dh_compress -X.md

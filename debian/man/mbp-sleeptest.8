@@ -1,0 +1,46 @@
+.TH MBP-SLEEPTEST 8 "2026-11-15" "mbp133-support" "System Administration"
+.SH NAME
+mbp-sleeptest \- automated suspend/resume test for MacBookPro13,3
+.SH SYNOPSIS
+.B mbp-sleeptest
+.RB [ \-m
+.IR deep | s2idle ]
+.RB [ \-s
+.IR seconds ]
+.RB [ \-n
+.IR cycles ]
+.RB [ \-o
+.IR logdir ]
+.SH DESCRIPTION
+.B mbp-sleeptest
+suspends the machine with an RTC wake alarm, waits for the resume and then
+checks the Radeon, the Thunderbolt/USB-C controllers, the dock, the
+displays, Wi-Fi, the Touch Bar and the keyboard. Each cycle is rated PASS
+or FAIL; the summary and the journal of every cycle are written to
+.IR logdir /<timestamp>-<mode>/.
+It must be run as root.
+.PP
+The suspend mode is forced for the test only, through a drop-in in
+/run/systemd/sleep.conf.d that is removed on exit.
+.SH OPTIONS
+.TP
+.BI \-m " mode"
+Suspend mode,
+.B deep
+(default) or
+.BR s2idle .
+.TP
+.BI \-s " seconds"
+Wake up after this many seconds (default 60).
+.TP
+.BI \-n " cycles"
+Number of suspend/resume cycles (default 1).
+.TP
+.BI \-o " logdir"
+Log directory (default /var/log/mbp-sleeptest).
+.SH EXIT STATUS
+0 if all cycles passed, 1 otherwise, 2 on usage errors.
+.SH SEE ALSO
+.BR mbp-report (1),
+.BR rtcwake (8),
+.BR systemd-sleep.conf (5)

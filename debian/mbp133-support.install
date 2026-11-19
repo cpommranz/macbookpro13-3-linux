@@ -1,0 +1,16 @@
+config/72-mbp133-intel-primary.rules usr/lib/udev/rules.d/
+config/mbp133-brcmfmac.conf usr/lib/modprobe.d/
+# Hybrid sleep mode (docs/sleep-mode.md): the service writes
+# /run/systemd/sleep.conf.d/mbp133-zz-auto.conf before every suspend. Drop-ins
+# are sorted by file name across /etc, /run and /usr/lib, so the fallback
+# mbp133-sleep.conf (s2idle) sorts before it and only applies if the service
+# did not run. The unit is enabled by dh_installsystemd.
+config/mbp133-sleep-mode.service usr/lib/systemd/system/
+# /usr/libexec/mbp133/sleep-mode and fixes-status: see debian/rules (renamed).
+# Boot-time check that the driver fixes are active (logs a warning otherwise).
+config/mbp133-fixes-check.service usr/lib/systemd/system/
+config/mbp133-fixes-check.timer usr/lib/systemd/system/
+config/mbp133-sleep.conf usr/lib/systemd/sleep.conf.d/
+tools/mbp-report usr/bin/
+tools/mbp-sleeptest usr/sbin/
+config/dracut/90-mbp133-omit-brcmfmac.conf usr/lib/dracut/dracut.conf.d/

@@ -1,0 +1,183 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH 3/4] thunderbolt: Re-add DP resources after system resume
+
+tb_suspend_noirq() tears down all DP tunnels and empties the DP resource
+list, expecting plug events from the DP adapters at resume to bring the
+tunnels back. Routers that keep their power through suspend do not send
+those for the host DP IN adapters. E.g., on a MacBookPro13,3 in
+suspend-to-idle a Dell WD19TBS dock survives, but both host DP IN
+adapters stay disabled (ADP_DP_CS_0 0x0000044f, VE/AE clear) and the
+monitors behind the dock never come back.
+
+After resume, put the DP IN adapters of all routers and the DP OUT
+adapters with HPD set back on the resource list, unless they are already
+listed or enabled, and look for DP IN <-> DP OUT pairs. Do this from a
+delayed work, dp_resume_delay_ms (1.5 s) after tb_complete(): the dock
+toggles HPD on its DP OUT adapter right after the first tunnel is set
+up (also when it is plugged in), so the tunnel is set up twice, and
+doing that while the graphics driver resumes left the dock's MST hub
+unresponsive in about 1 of 28 cycles. After the delay the sequence is
+the same as for a freshly plugged dock. A plug event arriving later
+finds the adapter listed or in use and is handled as before. The
+dp_resume_scan parameter (0 off, 1 DP OUT with HPD, 2 all DP OUT)
+selects which DP OUT adapters are re-added.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff --git a/drivers/thunderbolt/tb.c b/drivers/thunderbolt/tb.c
+--- a/drivers/thunderbolt/tb.c
++++ b/drivers/thunderbolt/tb.c
+@@ -52,6 +52,20 @@
+ 		"threshold (Mb/s) when to Gen 4 switch link symmetry. 0 disables. (default: "
+ 		__MODULE_STRING(TB_ASYM_THRESHOLD) ")");
+ 
++/*
++ * Both are only read after system resume (tb_complete() and the work it
++ * queues), so changing them between sleep cycles is safe.
++ */
++static unsigned int dp_resume_scan = 1;
++module_param(dp_resume_scan, uint, 0644);
++MODULE_PARM_DESC(dp_resume_scan,
++		 "re-add DP adapters after system resume: 0 = only on hotplug, 1 = DP IN and DP OUT with HPD, 2 = all (default: 1)");
++
++static unsigned int dp_resume_delay_ms = 1500;
++module_param(dp_resume_delay_ms, uint, 0644);
++MODULE_PARM_DESC(dp_resume_delay_ms,
++		 "delay before DP adapters are re-added after system resume in ms (default: 1500)");
++
+ /**
+  * struct tb_cm - Simple Thunderbolt connection manager
+  * @tunnel_list: List of active tunnels
+@@ -66,6 +80,7 @@
+  * @pci_nb: PCI bus notifier to detect when a display driver binds
+  * @display_bound: Set when a PCI display driver has bound
+  * @display_retry_work: Work to retry DP tunneling after display driver binds
++ * @dp_resume_work: Work to re-add DP resources some time after resume
+  */
+ struct tb_cm {
+ 	struct list_head tunnel_list;
+@@ -76,6 +91,7 @@
+ 	struct notifier_block pci_nb;
+ 	bool display_bound;
+ 	struct work_struct display_retry_work;
++	struct delayed_work dp_resume_work;
+ };
+ 
+ static inline struct tb *tcm_to_tb(struct tb_cm *tcm)
+@@ -3058,6 +3074,7 @@
+ 	struct tb_tunnel *n;
+ 
+ 	cancel_delayed_work(&tcm->remove_work);
++	cancel_delayed_work(&tcm->dp_resume_work);
+ 	/* tunnels are only present after everything has been initialized */
+ 	list_for_each_entry_safe(tunnel, n, &tcm->tunnel_list, list) {
+ 		/*
+@@ -3082,6 +3099,7 @@
+ 
+ 	bus_unregister_notifier(&pci_bus_type, &tcm->pci_nb);
+ 	cancel_work_sync(&tcm->display_retry_work);
++	cancel_delayed_work_sync(&tcm->dp_resume_work);
+ 
+ 	/* Cancel all the release bandwidth workers */
+ 	for (i = 0; i < ARRAY_SIZE(tcm->groups); i++)
+@@ -3195,6 +3213,7 @@
+ 	struct tb_cm *tcm = tb_priv(tb);
+ 
+ 	tb_dbg(tb, "suspending...\n");
++	cancel_delayed_work(&tcm->dp_resume_work);
+ 	tb_disconnect_and_release_dp(tb);
+ 	tb_switch_exit_redrive(tb->root_switch);
+ 	tb_switch_suspend(tb->root_switch, false);
+@@ -3335,8 +3354,64 @@
+ 	return 0;
+ }
+ 
++/*
++ * DP tunnels are torn down and the DP resources released at suspend
++ * (tb_disconnect_and_release_dp()), expecting plug events at resume to
++ * bring them back.  Routers that kept their power through suspend (for
++ * example a dock behind an Alpine Ridge host on Apple systems in
++ * suspend-to-idle) do not send those, so put the adapters back here.
++ */
++static void tb_resume_add_dp_resources(struct tb_switch *sw)
++{
++	struct tb_cm *tcm = tb_priv(sw->tb);
++	struct tb_port *port;
++	int hpd;
++
++	tb_switch_for_each_port(sw, port) {
++		if (tb_port_has_remote(port))
++			tb_resume_add_dp_resources(port->remote->sw);
++
++		if (!tb_port_is_dpin(port) && !tb_port_is_dpout(port))
++			continue;
++		if (!list_empty(&port->list) || tb_port_is_enabled(port))
++			continue;
++
++		if (tb_port_is_dpin(port)) {
++			if (!tb_switch_query_dp_resource(sw, port))
++				continue;
++		} else {
++			hpd = tb_dp_port_hpd_is_active(port);
++			tb_port_dbg(port, "DP OUT HPD %d after resume\n", hpd);
++			if (dp_resume_scan < 2 && hpd <= 0)
++				continue;
++		}
++
++		tb_port_dbg(port, "DP %s resource re-added after resume\n",
++			    tb_port_is_dpin(port) ? "IN" : "OUT");
++		if (tb_port_is_dpin(port) && tb_route(sw))
++			list_add(&port->list, &tcm->dp_resources);
++		else
++			list_add_tail(&port->list, &tcm->dp_resources);
++	}
++}
++
++static void tb_dp_resume_work_fn(struct work_struct *work)
++{
++	struct tb_cm *tcm = container_of(work, struct tb_cm, dp_resume_work.work);
++	struct tb *tb = tcm_to_tb(tcm);
++
++	mutex_lock(&tb->lock);
++	if (tcm->hotplug_active && tb->root_switch && !tb->nhi->going_away) {
++		tb_resume_add_dp_resources(tb->root_switch);
++		tb_tunnel_dp(tb);
++	}
++	mutex_unlock(&tb->lock);
++}
++
+ static void tb_complete(struct tb *tb)
+ {
++	struct tb_cm *tcm = tb_priv(tb);
++
+ 	/*
+ 	 * Release any unplugged XDomains and if there is a case where
+ 	 * another domain is swapped in place of unplugged XDomain we
+@@ -3346,6 +3421,19 @@
+ 	if (tb_free_unplugged_xdomains(tb->root_switch))
+ 		tb_scan_switch(tb->root_switch);
+ 	mutex_unlock(&tb->lock);
++
++	/*
++	 * Give the routers and the graphics driver some time to settle
++	 * before the DP tunnels are set up again. A dock that comes back
++	 * from suspend-to-idle may toggle HPD on its DP OUT adapter right
++	 * after the first tunnel, which then has to be set up twice; with
++	 * the graphics driver resuming at the same time this was seen to
++	 * leave the dock's MST hub unresponsive. After the delay this is
++	 * the same sequence as when a dock is plugged in.
++	 */
++	if (dp_resume_scan && !tb->nhi->going_away)
++		mod_delayed_work(tb->wq, &tcm->dp_resume_work,
++				 msecs_to_jiffies(dp_resume_delay_ms));
+ }
+ 
+ static int tb_runtime_suspend(struct tb *tb)
+@@ -3515,6 +3603,7 @@
+ 	INIT_LIST_HEAD(&tcm->dp_resources);
+ 	INIT_DELAYED_WORK(&tcm->remove_work, tb_remove_work);
+ 	INIT_WORK(&tcm->display_retry_work, tb_display_retry_work_fn);
++	INIT_DELAYED_WORK(&tcm->dp_resume_work, tb_dp_resume_work_fn);
+ 	tb_init_bandwidth_groups(tcm);
+ 
+ 	/* Check if a display driver is already bound (e.g. hotplug after boot) */

@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# /usr/libexec/mbp133/initramfs-refresh [KERNEL...]
+#
+# Update the initramfs of the given kernels (default: the newest), because a
+# DKMS module in it (amdgpu, thunderbolt) changed. Never fails.
+#
+# dracut's update-initramfs only defers to its dpkg trigger for a plain
+# "update-initramfs -u" (no -k), which updates the newest kernel once at the
+# end of the dpkg run. So inside a maintainer script the newest kernel goes
+# through the trigger (deduplicated across packages), and every other kernel
+# is updated right away with -k (rare: e.g. the running kernel is the one that
+# matches linux-source while a newer, not yet covered kernel is installed).
+set -u
+
+command -v update-initramfs >/dev/null 2>&1 || exit 0
+
+newest=""
+if command -v linux-version >/dev/null 2>&1; then
+	for k in $(linux-version list 2>/dev/null | linux-version sort --reverse 2>/dev/null); do
+		[ -e "/boot/initrd.img-$k" ] && { newest=$k; break; }
+	done
+fi
+
+[ $# -gt 0 ] || set -- "$newest"
+deferred=0
+for k in "$@"; do
+	[ -n "$k" ] || continue
+	[ -e "/boot/initrd.img-$k" ] || continue     # no initramfs for it (yet)
+	if [ "$k" = "$newest" ]; then
+		[ "$deferred" = 1 ] && continue
+		deferred=1
+		update-initramfs -u || true                  # deferred when run from dpkg
+	else
+		update-initramfs -u -k "$k" || true
+	fi
+done
+exit 0

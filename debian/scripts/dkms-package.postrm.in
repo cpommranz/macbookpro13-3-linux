@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# postrm for the @NAME@ DKMS package (generated from
+# debian/scripts/dkms-package.postrm.in).
+set -e
+
+#DEBHELPER#
+
+case "$1" in
+remove)
+	# prerm removed the module (dkms remove); drop it from the initramfs of
+	# the kernels it was installed for, so they boot the stock module.
+	kernels="$(cat /run/mbp133/@NAME@.kernels 2>/dev/null || true)"
+	rm -f /run/mbp133/@NAME@.kernels
+	if [ -x /usr/libexec/mbp133/initramfs-refresh ]; then
+		# shellcheck disable=SC2086
+		/usr/libexec/mbp133/initramfs-refresh $kernels || true
+	elif command -v update-initramfs >/dev/null 2>&1; then
+		update-initramfs -u || true
+	fi
+	;;
+esac
+
+exit 0

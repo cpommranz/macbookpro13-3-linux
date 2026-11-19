@@ -1,0 +1,89 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH] wifi: brcmfmac: pcie: set Apple EFI chipcontrol bits on MacBookPro13,3 BCM43602
+
+On the MacBookPro13,3, Apple's EFI sets bits 0x01400090 in the BCM43602
+ChipCommon chipcontrol register at power-on. Without them the firmware
+still scans, but every join fails (BRCMF_E_SET_SSID with status
+BRCMF_E_STATUS_FAIL, reported to user space as status 16).
+
+The register survives the ChipCommon watchdog reset that brcmfmac issues
+before downloading firmware, so Wi-Fi works after a cold boot. In ACPI S3
+the chip loses power. On resume brcmfmac finds the firmware gone and
+probes again, but chipcontrol now holds its reset value 0. Wi-Fi then
+stays broken until the next cold boot, and a driver reload does not help.
+
+After the watchdog reset, OR in exactly the bits the EFI sets, on every
+probe. OR-ing keeps any other bit that is already set and leaves no
+difference between cold boot and resume. This is a no-op at cold boot.
+Restrict it to a 43602 with an Apple subsystem vendor on DMI
+MacBookPro13,3. Other Apple models with this chip may need the same, but
+that is untested.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff -urN a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c q3/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c	2026-10-23 14:35:13.000000000 +0200
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c	2026-11-16 21:56:53.769375884 +0100
+@@ -17,6 +17,7 @@
+ #include <linux/io.h>
+ #include <linux/random.h>
+ #include <linux/unaligned.h>
++#include <linux/dmi.h>
+ 
+ #include <soc.h>
+ #include <chipcommon.h>
+@@ -1877,6 +1878,46 @@
+ }
+ 
+ 
++/*
++ * Apple's EFI sets these ChipCommon chipcontrol (pin mux) bits on the
++ * MacBookPro13,3 BCM43602 at power-on. The chip needs them to transmit; they
++ * survive the watchdog reset but not a power loss such as ACPI S3.
++ */
++#define BRCMF_PCIE_APPLE_MBP133_CHIPCTL	0x01400090
++
++static const struct dmi_system_id brcmf_pcie_apple_mbp133_dmi[] = {
++	{
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "Apple Inc."),
++			DMI_MATCH(DMI_PRODUCT_NAME, "MacBookPro13,3"),
++		},
++	},
++	{}
++};
++
++static void brcmf_pcie_apple_chipctl(struct brcmf_pciedev_info *devinfo,
++				     struct brcmf_chip *chip)
++{
++	const u32 bits = BRCMF_PCIE_APPLE_MBP133_CHIPCTL;
++	struct brcmf_core *cc;
++	u32 addr, val;
++
++	if (chip->chip != BRCM_CC_43602_CHIP_ID ||
++	    devinfo->pdev->subsystem_vendor != PCI_VENDOR_ID_APPLE ||
++	    !dmi_check_system(brcmf_pcie_apple_mbp133_dmi))
++		return;
++
++	cc = brcmf_chip_get_chipcommon(chip);
++	addr = cc->base + CHIPCREGOFFS(chipcontrol);
++	val = brcmf_pcie_buscore_read32(devinfo, addr);
++	if ((val & bits) != bits) {
++		brcmf_dbg(PCIE, "chipcontrol 0x%08x lacks Apple EFI bits, setting 0x%08x\n",
++			  val, bits);
++		brcmf_pcie_buscore_write32(devinfo, addr, val | bits);
++	}
++	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
++}
++
+ static int brcmf_pcie_buscore_reset(void *ctx, struct brcmf_chip *chip)
+ {
+ 	struct brcmf_pciedev_info *devinfo = (struct brcmf_pciedev_info *)ctx;
+@@ -1885,6 +1926,7 @@
+ 
+ 	devinfo->ci = chip;
+ 	brcmf_pcie_reset_device(devinfo);
++	brcmf_pcie_apple_chipctl(devinfo, chip);
+ 
+ 	/* reginfo is not ready yet */
+ 	core = brcmf_chip_get_core(chip, BCMA_CORE_PCIE2);

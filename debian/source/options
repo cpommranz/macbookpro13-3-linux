@@ -1,0 +1,7 @@
+# Keep build leftovers of the DKMS directories out of the source package
+# (the bare tar-ignore keeps dpkg-source's default VCS exclusions).
+tar-ignore
+tar-ignore = "dkms/*/build"
+tar-ignore = "*.ko"
+tar-ignore = "*.ko.*"
+tar-ignore = "*.log"

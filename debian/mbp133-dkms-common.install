@@ -1,0 +1,3 @@
+config/dkms/no-autoinstall-errors etc/dkms/
+debian/scripts/dkms-rebuild usr/libexec/mbp133/
+debian/scripts/initramfs-refresh usr/libexec/mbp133/

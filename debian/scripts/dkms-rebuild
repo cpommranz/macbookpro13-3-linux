@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# /usr/libexec/mbp133/dkms-rebuild NAME VERSION
+#
+# Called from the postinst of a *-mbp133-dkms package when the
+# linux-source-<series> package changed (dpkg file trigger). If the kernel that
+# this linux-source belongs to is installed and the module was not yet built
+# from this linux-source (DKMS skipped it because the kernel upgrade ran
+# first, or the kernel was rebuilt with the same ABI), build and install it
+# now. Never fails.
+#
+# A working installed build is only replaced after the new one has built: the
+# new source is first built in a scratch DKMS tree; if that fails, the old
+# build stays installed (it matches the same kernel ABI). If it succeeds, the
+# built <kernel>/<arch> directory is moved into the real DKMS tree and only
+# installed from there, so the module (amdgpu: 10+ minutes) is built once.
+# That directory is DKMS's own exchange format (what "dkms mktarball" packs and
+# "dkms ldtarball" unpacks); if DKMS doesn't accept it as "built", the normal
+# "dkms install" builds again.
+set -u
+
+name="$1"
+ver="$2"
+arch="$(uname -m)"
+libexec=/usr/libexec/mbp133
+
+command -v dkms >/dev/null 2>&1 || exit 0
+[ -f /etc/dkms/no-autoinstall ] && exit 0
+[ -d "/var/lib/dkms/$name/$ver" ] || exit 0   # not added (yet); postinst does it
+
+# Build in a scratch DKMS tree ($tmp, kept on success for adopt_build); 0 = built.
+tmp=""
+cleanup() { [ -n "$tmp" ] && rm -rf "$tmp" "$tmp.log"; tmp=""; }
+trap cleanup EXIT
+test_build() {
+	cleanup
+	tmp="$(mktemp -d /var/tmp/mbp133-dkms.XXXXXX)" || { tmp=""; return 1; }
+	rc=0
+	{
+		dkms add -m "$name" -v "$ver" --dkmstree "$tmp" --sourcetree /usr/src &&
+		dkms build -m "$name" -v "$ver" -k "$1" --dkmstree "$tmp" --sourcetree /usr/src
+	} >"$tmp.log" 2>&1 || rc=$?
+	[ "$rc" = 0 ] || { tail -n 20 "$tmp.log" >&2; cleanup; }
+	return "$rc"
+}
+
+# Move the scratch build for kernel $1 into the real tree as "built".
+adopt_build() {
+	src="$tmp/$name/$ver/$1/$arch"
+	dst="/var/lib/dkms/$name/$ver/$1"
+	[ -d "$src/module" ] || return 1
+	if ! { mkdir -p "$dst" && cp -a "$src" "$dst/"; }; then
+		rm -rf "${dst:?}/$arch"
+		return 1
+	fi
+	if dkms status -m "$name" -v "$ver" -k "$1" 2>/dev/null | grep -q ': built'; then
+		return 0
+	fi
+	rm -rf "${dst:?}/$arch"
+	return 1
+}
+
+refresh=""
+for build in /lib/modules/*/build; do
+	[ -d "$build/include" ] || continue
+	k="${build%/build}"; k="${k##*/}"
+	pkg="linux-source-${k%%-*}"
+	tarball="/usr/src/$pkg/$pkg.tar.bz2"
+	[ -r "$tarball" ] || continue
+	st="$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg" 2>/dev/null)" || continue
+	case "$st" in
+	installed\ *|unpacked\ *|half-configured\ *|triggers-*) ;;
+	*) continue ;;
+	esac
+	v="${st#* }"; up="${v%%-*}"; abi="${v#*-}"; abi="${abi%%.*}"
+	case "$k" in "$up-$abi-"*) ;; *) continue ;; esac
+
+	kdir="/var/lib/dkms/$name/$ver/$k/$arch"
+	if [ -d "$kdir" ]; then
+		# Built after this tarball was unpacked? (ctime: when dpkg wrote it;
+		# the mtime is the package build time.) Then there is nothing to do.
+		built="$(stat -c %Y "$kdir" 2>/dev/null || echo 0)"
+		unpacked="$(stat -c %Z "$tarball" 2>/dev/null || echo 0)"
+		if [ "$built" -gt "$unpacked" ] && dkms status -m "$name" -v "$ver" -k "$k" 2>/dev/null | grep -q ': installed'; then
+			continue
+		fi
+		echo "mbp133: $name/$ver for $k predates $pkg $v; test-building the new source first"
+		if ! test_build "$k"; then
+			echo "mbp133: WARNING: $name/$ver does not build from $pkg $v for $k; keeping the existing build" >&2
+			continue
+		fi
+		dkms remove -m "$name" -v "$ver" -k "$k" >/dev/null 2>&1 || true
+		adopt_build "$k" || echo "mbp133: could not reuse the test build, building again"
+		cleanup
+	else
+		echo "mbp133: building $name/$ver for $k from $pkg $v"
+	fi
+	rc=0
+	dkms install -m "$name" -v "$ver" -k "$k" || rc=$?
+	case "$rc" in
+	0) refresh="$refresh $k" ;;
+	77) echo "mbp133: $name/$ver skipped for $k (version guard)" ;;
+	*) echo "mbp133: WARNING: building $name/$ver for $k failed (exit $rc); the stock module stays in use" >&2
+	   refresh="$refresh $k" ;;
+	esac
+done
+
+if [ -n "$refresh" ]; then
+	# shellcheck disable=SC2086  # list of kernel versions
+	"$libexec/initramfs-refresh" $refresh || true
+fi
+exit 0

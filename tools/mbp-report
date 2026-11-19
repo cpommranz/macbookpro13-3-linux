@@ -1,0 +1,167 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp-report: diagnostic summary for MacBookPro13,3 laptops running the
+# mbp133-support packages. Read-only; safe to run at any time.
+#
+#   mbp-report [-o FILE]
+#
+# Run with sudo for the parts that need root (initramfs contents, gmux state).
+# The report contains no passwords, network names or MAC addresses (the Wi-Fi
+# MAC is only classified, MACs in log lines are masked), so it is safe to post.
+set -u
+export LC_ALL=C
+
+out=""
+while getopts "o:h" o; do
+	case $o in
+	o) out=$OPTARG ;;
+	*) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	esac
+done
+if [ -n "$out" ]; then
+	exec > "$out" 2>&1 || exit 1
+fi
+
+kver="$(uname -r)"
+root=0; [ "$(id -u)" = 0 ] && root=1
+mods="amdgpu thunderbolt brcmfmac apple_ibridge apple_ib_tb apple_ib_als snd_hda_codec_cs8409 applespi"
+
+sec() { printf '\n== %s\n' "$*"; }
+kv() { printf '%-28s %s\n' "$1:" "$2"; }
+rd() { cat "$1" 2>/dev/null || echo "n/a"; }
+pkgver() { dpkg-query -W -f='${db:Status-Abbrev} ${Version}' "$1" 2>/dev/null || echo "not installed"; }
+
+sec "System"
+kv "date" "$(date -Is)"
+model="$(rd /sys/class/dmi/id/product_name)"
+kv "model" "$model$([ "$model" = MacBookPro13,3 ] || echo '  (WARNING: not a MacBookPro13,3)')"
+kv "firmware" "$(rd /sys/class/dmi/id/bios_version)"
+# shellcheck source=/dev/null
+kv "os" "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
+kv "kernel" "$kver"
+kv "uptime" "$(uptime -p 2>/dev/null || echo n/a)"
+kv "running as root" "$([ $root = 1 ] && echo yes || echo 'no (some checks skipped)')"
+[ -e /var/run/reboot-required ] && kv "reboot required" "yes ($(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null))"
+
+sec "Packages"
+for p in mbp133-support mbp133-dkms-common $(dpkg-query -W -f='${Package}\n' '*-mbp133-dkms' 2>/dev/null) \
+	appleibridge-dkms dkms dracut "linux-image-$kver" "linux-headers-$kver" "linux-source-${kver%%-*}"; do
+	kv "$p" "$(pkgver "$p")"
+done
+
+sec "Version guard (linux-source vs. kernel)"
+srcpkg="linux-source-${kver%%-*}"
+srcver="$(dpkg-query -W -f='${Version}' "$srcpkg" 2>/dev/null)"
+abi="$(echo "$kver" | cut -d- -f1-2)"
+case "$srcver" in
+"$abi".*) kv "status" "OK ($srcpkg $srcver matches $abi)" ;;
+"") kv "status" "MISMATCH: $srcpkg not installed, DKMS modules are skipped" ;;
+*) kv "status" "MISMATCH: $srcpkg is $srcver, kernel ABI is $abi; DKMS modules are skipped for this kernel" ;;
+esac
+[ -e /etc/dkms/no-autoinstall-errors ] && kv "build errors" "non-fatal (/etc/dkms/no-autoinstall-errors)"
+
+sec "DKMS status"
+dkms status 2>&1 | sed 's/^/  /'
+
+sec "Driver fixes (loaded build vs. files on disk)"
+# Shared check with mbp133-sleep-mode: /usr/libexec/mbp133/fixes-status
+here=$(dirname "$(readlink -f "$0")")
+fixes=
+for f in /usr/libexec/mbp133/fixes-status "$here/mbp133-fixes-status"; do
+	[ -x "$f" ] && { fixes=$f; break; }
+done
+if [ -n "$fixes" ]; then
+	if "$fixes" -q; then
+		kv "status" "ACTIVE: patched amdgpu, thunderbolt and brcmfmac are loaded (deep sleep possible when nothing is on USB-C)"
+	else
+		kv "status" "NOT ACTIVE: suspend stays on s2idle until the DKMS modules are loaded (see README.md)"
+	fi
+	printf '  %-22s %-11s %s\n' module state "file modprobe would load"
+	# shellcheck disable=SC2086  # $mods is a word list
+	"$fixes" $mods | while read -r m st f; do
+		printf '  %-22s %-11s %s\n' "$m" "$st" "$f"
+	done
+	echo "  dkms = DKMS build loaded; stock = in-tree module loaded; stale = loaded module"
+	echo "  matches no file on disk (rebuilt or upgraded since boot, reboot pending);"
+	echo "  orphan = loaded module has no DKMS file any more (old initramfs: run"
+	echo "  'sudo update-initramfs -u -k \$(uname -r)' and reboot)"
+else
+	echo "  fixes-status helper not found (mbp133-support not installed?)"
+fi
+
+sec "Initramfs"
+initrd="/boot/initrd.img-$kver"
+if [ $root = 1 ] && command -v lsinitrd >/dev/null 2>&1; then
+	kv "file" "$initrd ($(date -r "$initrd" -Is 2>/dev/null))"
+	lsinitrd "$initrd" 2>/dev/null | grep -E 'updates/dkms/.*\.ko' | awk '{print "  " $NF}'
+else
+	echo "  run with sudo to list the DKMS modules in $initrd"
+fi
+
+sec "GPUs and display"
+for c in /sys/class/drm/card[0-9]*; do
+	case "${c##*/}" in *-*) continue ;; esac
+	dev="$(readlink -f "$c/device")"
+	drv="$(basename "$(readlink -f "$c/device/driver" 2>/dev/null)" 2>/dev/null)"
+	tags="$(udevadm info -q property "$c" 2>/dev/null | sed -n 's/^CURRENT_TAGS=//p' | tr ':' '\n' | grep -E '^mutter-device' | tr '\n' ' ')"
+	conn="$(for s in "$c"/"${c##*/}"-*/status; do [ -e "$s" ] && [ "$(cat "$s")" = connected ] && { n=${s%/status}; printf '%s ' "${n##*/card[0-9]-}"; }; done)"
+	kv "  ${c##*/}" "${dev##*/} driver=${drv:-none} boot_vga=$(rd "$c/device/boot_vga") connected=[${conn% }] ${tags:+tags=[${tags% }]}"
+done
+efivar=
+for f in /sys/firmware/efi/efivars/gpu-power-prefs-*; do [ -e "$f" ] && { efivar=$f; break; }; done
+if [ -n "$efivar" ]; then
+	val="$(od -An -tx1 "$efivar" 2>/dev/null | tr -s ' ' | sed 's/^ //')"
+	case "$val" in
+	*" 01 00 00 00") what="Intel at boot" ;;
+	*" 00 00 00 00") what="Radeon at boot" ;;
+	*) what="?" ;;
+	esac
+	kv "  gpu-power-prefs" "$val ($what)"
+else
+	kv "  gpu-power-prefs" "not set (firmware default: Radeon)"
+fi
+if [ $root = 1 ] && [ -r /sys/kernel/debug/vgaswitcheroo/switch ]; then
+	sed 's/^/  vgaswitcheroo: /' /sys/kernel/debug/vgaswitcheroo/switch
+fi
+
+sec "Suspend"
+kv "mem_sleep" "$(rd /sys/power/mem_sleep)"
+[ -e /etc/systemd/system/mbp133-sleep-mode.service ] &&
+	kv "WARNING" "/etc/systemd/system/mbp133-sleep-mode.service shadows the packaged unit"
+for f in /usr/libexec/mbp133/sleep-mode "$here/mbp133-sleep-mode"; do
+	[ -x "$f" ] && { kv "next suspend" "$("$f" --check 2>&1 | sed 's/^suspend mode: //')"; break; }
+done
+kv "MemorySleepMode" "$(systemd-analyze cat-config systemd/sleep.conf 2>/dev/null | grep -E '^MemorySleepMode=' | tail -n1 | cut -d= -f2-)"
+kv "suspends this boot" "$(journalctl -k -b -q --no-pager 2>/dev/null | grep -c 'PM: suspend entry')"
+kv "resumes this boot" "$(journalctl -k -b -q --no-pager 2>/dev/null | grep -c 'PM: suspend exit')"
+
+sec "Thunderbolt / USB-C"
+for d in 06:00.0 07:00.0 7c:00.0 7d:00.0; do
+	p="/sys/bus/pci/devices/0000:$d"
+	if [ -e "$p" ]; then
+		kv "  $d" "present driver=$(basename "$(readlink -f "$p/driver" 2>/dev/null)" 2>/dev/null)"
+	else
+		kv "  $d" "MISSING"
+	fi
+done
+
+sec "Wi-Fi"
+kv "  modprobe options" "$(grep -rhsE '^options brcmfmac' /usr/lib/modprobe.d /etc/modprobe.d /run/modprobe.d | tr '\n' ';')"
+wl=
+for f in /sys/bus/pci/drivers/brcmfmac/*/net/*; do [ -e "$f" ] && { wl=${f##*/}; break; }; done
+if [ -n "$wl" ]; then
+	kv "  interface" "$wl state=$(nmcli -t -f DEVICE,STATE device 2>/dev/null | awk -F: -v d="$wl" '$1 == d {print $2}')"
+else
+	kv "  interface" "none (brcmfmac not bound)"
+fi
+
+sec "Kernel warnings this boot (amdgpu, thunderbolt, brcmfmac, Touch Bar), with counts"
+if journalctl -k -b -n0 >/dev/null 2>&1; then
+	journalctl -k -b -p warning -q --no-pager -o cat 2>/dev/null |
+		grep -E 'amdgpu|thunderbolt|brcmf|xhci_hcd 0000:(07|7d)|apple-ib|ibridge' |
+		sed -E -e 's/\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b/<MAC>/g' -e 's/\b(0x)?[0-9a-f]{8,16}\b/X/g' |
+		sort | uniq -c | sort -rn | head -n 25 | sed 's/^/  /'
+else
+	echo "  no access to the journal (run with sudo or as a member of adm)"
+fi
+exit 0

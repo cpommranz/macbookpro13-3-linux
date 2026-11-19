@@ -1,0 +1,5 @@
+debian/generated/
+debian/*-dkms.postinst
+debian/*-dkms.postrm
+debian/*-dkms.prerm
+debian/*-dkms.triggers

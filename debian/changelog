@@ -1,0 +1,21 @@
+mbp133-support (1.0) resolute; urgency=medium
+
+  * Initial public release.
+  * DKMS packages, built from the Ubuntu linux-source package that matches
+    the running kernel:
+    - amdgpu-mbp133-dkms: the Radeon Pro 450/455 survives S3 (restore the
+      FB location when a re-POST moved VRAM).
+    - thunderbolt-mbp133-dkms: Apple Alpine Ridge power management across
+      S3 and s2idle, device links, DP tunnels and PCIe tunnel delay after
+      resume.
+    - brcmfmac-mbp133-dkms: BCM43602 Wi-Fi reconnects after S3 (Apple EFI
+      chipcontrol bits).
+  * mbp133-dkms-common: fail-safe DKMS handling (version guard, build errors
+    never fail apt, rebuild when linux-source arrives late, per-kernel
+    initramfs refresh).
+  * mbp133-support: boot_vga-aware Intel-primary udev rule, hybrid suspend
+    (deep only with nothing on USB-C and the driver fixes active), boot-time
+    check of the driver fixes, brcmfmac options and dracut drop-in,
+    mbp-report and mbp-sleeptest.
+
+ -- Christian Pommranz <christian@pommranz.de>  Thu, 19 Nov 2026 17:30:00 +0100

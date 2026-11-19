@@ -1,0 +1,119 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp-sleeptest: automated suspend/resume test for MacBookPro13,3.
+#
+#   sudo mbp-sleeptest [-m deep|s2idle] [-s wake_after_seconds] [-n cycles] [-o logdir]
+#
+# Each cycle: snapshot, rtcwake alarm, systemctl suspend, wait for resume,
+# settle, then check Radeon, Thunderbolt/USB-C, dock, displays, Wi-Fi, Touch Bar
+# and keyboard. Results go to <logdir>/<timestamp>/ (default /var/log/mbp-sleeptest),
+# so they survive a lost network connection after resume.
+set -u
+
+mode=deep; wake=60; cycles=1; base=/var/log/mbp-sleeptest
+while getopts "m:s:n:o:h" o; do
+	case $o in
+		m) mode=$OPTARG ;; s) wake=$OPTARG ;; n) cycles=$OPTARG ;; o) base=$OPTARG ;;
+		*) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+	esac
+done
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+case $mode in deep|s2idle) ;; *) echo "mode must be deep or s2idle" >&2; exit 2 ;; esac
+
+out="$base/$(date +%Y%m%d-%H%M%S)-$mode"
+mkdir -p "$out"; chmod 755 "$base" "$out"
+summary="$out/summary.txt"
+
+log() { echo "$*" | tee -a "$summary"; sync; }
+
+# systemd-sleep writes /sys/power/mem_sleep from MemorySleepMode= right before
+# suspending (and is its only writer), so a runtime drop-in that sorts after
+# all others (also after mbp133-sleep-mode's mbp133-zz-auto.conf) forces the
+# mode for this test only. If the mode isn't offered, systemd aborts the
+# suspend and the cycle fails.
+dropin=/run/systemd/sleep.conf.d/zz-mbp-sleeptest.conf
+mkdir -p "${dropin%/*}"
+printf '[Sleep]\nMemorySleepMode=%s\n' "$mode" > "$dropin"
+trap 'rm -f "$dropin"' EXIT
+
+tb_present() {
+	local n=0 d
+	for d in 06:00.0 07:00.0 7c:00.0 7d:00.0; do [ -e "/sys/bus/pci/devices/0000:$d" ] && n=$((n+1)); done
+	echo "$n"
+}
+# USB devices reachable over USB-C/Thunderbolt: everything below the PCIe root
+# ports of the two Alpine Ridge controllers (their own xHCIs and the PCIe
+# tunnels of docks). Same rule as /usr/libexec/mbp133/sleep-mode; root hubs and
+# interfaces are not counted.
+usbc_usb() {
+	local u p n=0
+	for u in /sys/bus/usb/devices/*; do
+		[[ ${u##*/} =~ ^[0-9]+-[0-9.]+$ ]] || continue
+		p=$(readlink -f "$u") || continue
+		case $p in /sys/devices/pci0000:00/0000:00:01.[12]/*) n=$((n+1)) ;; esac
+	done
+	echo "$n"
+}
+radeon_dp() {
+	local c name card n=0
+	for c in /sys/class/drm/card*-DP-*; do
+		[ -e "$c" ] || continue
+		name=${c##*/}; card=${name%%-*}
+		[ "$(basename "$(readlink -f "/sys/class/drm/$card/device/driver")")" = amdgpu ] || continue
+		[ "$(cat "$c/status")" = connected ] && n=$((n+1))
+	done
+	echo "$n"
+}
+wifi_state() { nmcli -t -f DEVICE,STATE device 2>/dev/null | awk -F: '$1 ~ /^wl/ {print $2; exit}'; }
+usb_count() { lsusb 2>/dev/null | grep -vc ' 1d6b:'; }     # all USB devices except root hubs
+snapshot() { echo "tb=$(tb_present)/4 usb=$(usb_count) usbc_usb=$(usbc_usb) radeon_dp=$(radeon_dp) wifi=$(wifi_state)"; }
+
+log "mbp-sleeptest mode=$mode wake=${wake}s cycles=$cycles kernel=$(uname -r)"
+fixes=/usr/libexec/mbp133/fixes-status
+[ -x "$fixes" ] || fixes="$(dirname "$(readlink -f "$0")")/mbp133-fixes-status"
+log "driver fixes: $("$fixes" 2>/dev/null | awk '{printf "%s=%s ", $1, $2}')"
+fails=0
+for i in $(seq 1 "$cycles"); do
+	pre=$(snapshot)
+	cursor=$(journalctl --show-cursor -n0 2>/dev/null | sed -n 's/^-- cursor: //p')
+	log ""
+	log "=== cycle $i/$cycles $(date +%T)  before: $pre"
+	rtcwake -m no -s "$wake" >/dev/null
+	systemctl suspend
+	# wait for the resume to show up in the journal (max wake + 180 s)
+	for _ in $(seq 1 $((wake + 180))); do
+		journalctl --after-cursor="$cursor" -k -q --no-pager 2>/dev/null | grep -q 'PM: suspend exit' && break
+		sleep 1
+	done
+	sleep 20                                      # settle: TB/PCI timeouts, DRM hotplug
+	for _ in $(seq 1 45); do [ "$(wifi_state)" = connected ] && break; sleep 1; done
+
+	j="$out/cycle-$i.journal"
+	journalctl --after-cursor="$cursor" -q --no-pager -o short-precise > "$j" 2>&1
+	post=$(snapshot)
+	entry=$(grep -c "PM: suspend entry ($mode)" "$j"); exit_=$(grep -c 'PM: suspend exit' "$j")
+	amd=$(grep -cE 'amdgpu.*(resume failed|ip_resume failed|SMU .*failed|ring .* timeout|GPU Recovery Failed|device lost)' "$j")
+	tbdead=$(grep -cE '(thunderbolt|xhci_hcd) 0000:(06|07|7c|7d):00.0: not ready .* giving up|NHI not present, giving up' "$j")
+	tbar=$(grep -c 'Touchbar resumed' "$j")
+	kbd=$(grep -cE 'applespi.*(error|fail)' "$j")
+	freeze=$(grep -c 'Freezing .* failed' "$j")
+
+	verdict=PASS
+	[ "$entry" -ge 1 ] && [ "$exit_" -ge 1 ] || verdict=FAIL
+	[ "$freeze" -eq 0 ] || verdict=FAIL
+	[ "$amd" -eq 0 ] || verdict=FAIL
+	[ "$tbdead" -eq 0 ] || verdict=FAIL
+	[ "$(echo "$post" | grep -o 'wifi=[a-z]*')" = wifi=connected ] || verdict=FAIL
+	[ "$(echo "$pre" | grep -o 'tb=[0-9]*')" = "$(echo "$post" | grep -o 'tb=[0-9]*')" ] || verdict=FAIL
+	[ "$(echo "$pre" | grep -o 'usb=[0-9]*')" = "$(echo "$post" | grep -o 'usb=[0-9]*')" ] || verdict=FAIL
+	[ "$(echo "$pre" | grep -o 'radeon_dp=[0-9]*')" = "$(echo "$post" | grep -o 'radeon_dp=[0-9]*')" ] || verdict=FAIL
+	[ "$(echo "$pre" | grep -o 'usbc_usb=[0-9]*')" = "$(echo "$post" | grep -o 'usbc_usb=[0-9]*')" ] || verdict=FAIL
+	[ "$verdict" = PASS ] || fails=$((fails+1))
+
+	log "    after:  $post"
+	log "    suspend entry/exit=$entry/$exit_ freeze_fail=$freeze amdgpu_errors=$amd tb_dead=$tbdead touchbar_resumed=$tbar applespi_errors=$kbd"
+	log "    verdict: $verdict   (journal: $j)"
+done
+log ""
+log "RESULT: $((cycles - fails))/$cycles cycles passed  ($out)"
+[ "$fails" -eq 0 ]

@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# dkms-check-patches DRIVER_DIR SERIES
+#
+# Build-time test: apply DRIVER_DIR/patches/*.patch (in order, -p1, the way
+# build.sh does) to the files they touch, extracted from the installed
+# linux-source-SERIES tarball. Fails if any hunk does not apply; reports fuzz
+# and offsets so a rebase can be planned before it becomes necessary.
+set -euo pipefail
+
+dir="$1"
+series="$2"
+pkg="linux-source-$series"
+tarball="/usr/src/$pkg/$pkg.tar.bz2"
+drv="${dir##*/}"
+
+shopt -s nullglob
+patches=("$dir"/patches/*.patch)
+if [ ${#patches[@]} -eq 0 ]; then
+	echo "dkms-check-patches: $drv: no patches, nothing to check"
+	exit 0
+fi
+[ -r "$tarball" ] || { echo "dkms-check-patches: $tarball missing (Build-Depends-Indep: $pkg)" >&2; exit 1; }
+srcver="$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null || echo unknown)"
+
+# Files the series touches, as tarball members ("+++ b/path" -> pkg/path).
+mapfile -t members < <(sed -n 's#^+++ [^/]*/\([^[:space:]]*\).*#'"$pkg"'/\1#p' "${patches[@]}" | sort -u)
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+# Members that a patch creates are not in the tarball; tar reports them and
+# exits non-zero, patch then decides whether that is a problem.
+tar -xjf "$tarball" -C "$work" "${members[@]}" 2>/dev/null || true
+
+echo "dkms-check-patches: $drv: checking ${#patches[@]} patch(es) against $pkg $srcver"
+for p in "${patches[@]}"; do
+	if ! out="$(patch -p1 -d "$work/$pkg" --forward --batch --no-backup-if-mismatch < "$p" 2>&1)"; then
+		printf '%s\n' "$out" >&2
+		echo "dkms-check-patches: $drv: ${p##*/} does NOT apply to $pkg $srcver" >&2
+		exit 1
+	fi
+	if printf '%s\n' "$out" | grep -qE 'with fuzz|offset'; then
+		echo "dkms-check-patches: $drv: ${p##*/} applies with fuzz/offset:"
+		printf '%s\n' "$out" | grep -E 'with fuzz|offset' | sed 's/^/    /'
+	else
+		echo "dkms-check-patches: $drv: ${p##*/} applies cleanly"
+	fi
+done

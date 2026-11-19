@@ -1,0 +1,133 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp133-sleep-mode: choose the suspend mode for the next suspend on a MacBookPro13,3.
+#
+#   mbp133-sleep-mode            decide and write the runtime sleep.conf drop-in (root)
+#   mbp133-sleep-mode --check    only print the decision, change nothing (any user)
+#
+# Run by mbp133-sleep-mode.service right before every suspend (Before=sleep.target).
+# Rule: deep (S3, much lower drain) only if
+#   - no Thunderbolt/USB-C device is attached (one attached during S3 is lost
+#     until reboot), and
+#   - the patched amdgpu, thunderbolt and brcmfmac (DKMS) are the loaded modules
+#     (with the stock drivers the Radeon dies in S3 and Wi-Fi is lost until a cold
+#     boot; that happens on a kernel the DKMS modules don't cover: a new kernel
+#     series, a patch that no longer applies, a failed build, an older kernel);
+# otherwise s2idle. Installed as /usr/libexec/mbp133/sleep-mode.
+#
+# The choice is written as MemorySleepMode= in a drop-in under /run, so
+# systemd-sleep stays the only writer of /sys/power/mem_sleep. File names sort as:
+#   mbp133-sleep.conf (packaged fallback: s2idle)  <  mbp133-zz-auto.conf (this)
+#   <  zz-mbp-sleeptest.conf (mbp-sleeptest's explicit override, wins)
+# On any doubt the script chooses s2idle (nothing is lost in s2idle).
+set -u
+
+dropin_dir=/run/systemd/sleep.conf.d
+dropin=$dropin_dir/mbp133-zz-auto.conf
+# PCIe root ports of the two Alpine Ridge controllers (PEG1, PEG2). Everything
+# reachable over USB-C/Thunderbolt hangs below them: the controllers' own xHCIs
+# and the PCIe tunnels of docks (their xHCI, Ethernet, ...).
+root_ports="0000:00:01.1 0000:00:01.2"
+
+check=0
+case ${1-} in
+	--check) check=1 ;;
+	"") ;;
+	*) sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
+
+read -r product 2>/dev/null < /sys/class/dmi/id/product_name || product=
+if [ "$product" != "MacBookPro13,3" ]; then
+	echo "not a MacBookPro13,3 (${product:-unknown}), leaving the suspend mode alone"
+	[ "$check" = 1 ] || rm -f "$dropin"
+	exit 0
+fi
+
+tb=() usb=() disp=()
+
+# 1. Thunderbolt devices other than the host routers (N-0): docks, TB peripherals,
+#    host-to-host (xdomain). Unauthorized devices count too.
+for d in /sys/bus/thunderbolt/devices/*; do
+	[ -e "$d" ] || continue
+	n=${d##*/}
+	[[ $n =~ ^[0-9]+-[0-9]+$ && $n != *-0 ]] || continue
+	read -r name 2>/dev/null < "$d/device_name" || name=
+	tb+=("$n${name:+ $name}")
+done
+
+# 2. USB devices below the Alpine Ridge root ports: plain USB-C devices and hubs
+#    on the controllers' xHCIs, and USB devices inside docks. Root hubs (usbN)
+#    and interfaces (N-M:C.I) are skipped. A USB-C charger has no USB device.
+for u in /sys/bus/usb/devices/*; do
+	n=${u##*/}
+	[[ $n =~ ^[0-9]+-[0-9.]+$ ]] || continue
+	p=$(readlink -f "$u") || continue
+	for rp in $root_ports; do
+		if [[ $p == /sys/devices/pci0000:00/$rp/* ]]; then
+			read -r name 2>/dev/null < "$u/product" || name=
+			usb+=("$n${name:+ $name}")
+		fi
+	done
+done
+
+# 3. Connected external displays. This Mac has no video output except USB-C, so a
+#    connected non-internal connector means a USB-C display/adapter (DP alt mode
+#    without USB would be invisible to 1. and 2.). Reads the cached status only.
+for c in /sys/class/drm/card*-*; do
+	[ -e "$c/status" ] || continue
+	n=${c##*/}
+	[[ $n == *-eDP-* || $n == *-LVDS-* ]] && continue
+	read -r st 2>/dev/null < "$c/status" || st=
+	[ "$st" = connected ] && disp+=("${n#card*-}")
+done
+
+# 4. Are the driver fixes active? (shared check, also used by mbp-report)
+here=$(dirname "$(readlink -f "$0")")
+fixes=
+for f in "$here/fixes-status" "$here/mbp133-fixes-status"; do
+	[ -x "$f" ] && { fixes=$f; break; }
+done
+if [ -n "$fixes" ]; then
+	fx=$("$fixes" 2>/dev/null); fx_rc=$?
+	fx=$(printf '%s\n' "$fx" | awk 'NF >= 2 {printf "%s%s=%s", sep, $1, $2; sep=","}')
+else
+	fx="fixes-status missing"; fx_rc=127
+fi
+
+join() { local IFS=,; echo "$*"; }
+found=
+[ ${#tb[@]} -gt 0 ] && found+=" thunderbolt=[$(join "${tb[@]}")]"
+[ ${#usb[@]} -gt 0 ] && found+=" usb=${#usb[@]}[$(join "${usb[@]}")]"
+[ ${#disp[@]} -gt 0 ] && found+=" display=[$(join "${disp[@]}")]"
+
+read -r supported 2>/dev/null < /sys/power/mem_sleep || supported=
+if [ -n "$found" ]; then
+	mode=s2idle
+	reason="USB-C/Thunderbolt in use:$found"
+	[ "$fx_rc" = 0 ] || reason+="; driver fixes not active: $fx"
+elif [ "$fx_rc" != 0 ]; then
+	mode=s2idle
+	reason="driver fixes not active for $(uname -r): $fx (stock drivers don't survive S3)"
+elif [[ " ${supported//[\[\]]/} " != *" deep "* ]]; then
+	mode=s2idle
+	reason="nothing attached, but the kernel offers no deep (mem_sleep: ${supported:-?})"
+else
+	# "deep s2idle": systemd-sleep falls back to s2idle if writing deep fails.
+	mode="deep s2idle"
+	reason="no Thunderbolt/USB-C device attached, driver fixes active"
+fi
+
+override=
+[ -e "$dropin_dir/zz-mbp-sleeptest.conf" ] && override=" (overridden by zz-mbp-sleeptest.conf)"
+
+echo "suspend mode: ${mode%% *}$override; $reason"
+[ "$check" = 1 ] && exit 0
+
+mkdir -p "$dropin_dir" || exit 1
+tmp=$(mktemp "$dropin_dir/.mbp133-zz-auto.XXXXXX") || exit 1
+if printf '# Written by mbp133-sleep-mode before each suspend; %s\n[Sleep]\nMemorySleepMode=%s\n' \
+	"$reason" "$mode" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$dropin"; then
+	exit 0
+fi
+rm -f "$tmp"
+exit 1

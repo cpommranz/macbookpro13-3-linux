@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Pommranz <christian@pommranz.de>
+Date: Tue, 17 Nov 2026 00:00:00 +0100
+Subject: [PATCH] drm/amdgpu/gmc8: restore the FB location if a re-POST moved
+ VRAM
+
+Since commit cad81e34a8d2 ("drm/amdgpu/gmc8: drop fb location
+programming") gmc v8 no longer programs MC_VM_FB_LOCATION and the HDP
+non-surface aperture on bare metal. vram_start is read back from the FB
+location the VBIOS programmed at boot, on the assumption that every
+later POST places VRAM at the same address.
+
+That does not hold on Apple MacBookPro13,3 (Radeon Pro 455, Polaris11,
+subsystem vendor 0x106b). There the boot-time POST is done by Apple's
+EFI, which leaves
+
+  MC_VM_FB_LOCATION    0x007f0000  (VRAM at 0x0)
+  HDP_NONSURFACE_BASE  0x00000000
+
+so amdgpu sets up vram_start = 0. The dGPU loses power in S3 and
+amdgpu_device_resume() re-POSTs it from the VFCT VBIOS image
+(need_post is set by itself, BIOS scratch 7 reads 0). That POST leaves
+
+  MC_VM_FB_LOCATION    0xf47ff400  (VRAM at 0xf400000000)
+  HDP_NONSURFACE_BASE  0xf4000000
+
+From then on every MC address the driver hands out is wrong and the
+CPU's BAR window points at a different place than the GPU's view:
+VRAM still works through MM_INDEX/MM_DATA but not through the BAR, the
+SMU TOC written through the BAR reads back as garbage, and resume fails
+with "SMU load firmware failed", followed by failed GPU recovery.
+
+On bare metal, compare the FB base in the hardware with vram_start in
+gmc_v8_0_mc_program() and, if they differ, program the FB location and
+the HDP non-surface aperture the same way the SR-IOV path already does.
+When nothing moved VRAM, which is every boot and every resume on
+systems whose VBIOS POST matches the boot-time one, the registers are
+not touched, so behaviour there is unchanged. The display is not active
+yet when this runs on resume or after a reset.
+
+Fixes: cad81e34a8d2 ("drm/amdgpu/gmc8: drop fb location programming")
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+ drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c b/drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c
+--- a/drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gmc_v8_0.c
+@@ -422,6 +422,28 @@ static void gmc_v8_0_vram_gtt_location(s
+ 	amdgpu_gmc_gart_location(adev, mc, AMDGPU_GART_PLACEMENT_BEST_FIT);
+ }
+ 
++/*
++ * On bare metal vram_start is taken from the FB location the VBIOS
++ * programmed at boot (see gmc_v8_0_vram_gtt_location()).  If the GPU is
++ * posted again later, e.g. by amdgpu_device_asic_init() after it lost
++ * power in S3 or after a reset, and the VBIOS image used for that does
++ * not place VRAM where the boot-time POST did, the MC and HDP no longer
++ * match the addresses the driver uses for everything.
++ */
++static bool gmc_v8_0_vram_moved(struct amdgpu_device *adev)
++{
++	u32 fb_loc = RREG32(mmMC_VM_FB_LOCATION);
++	u64 base = (u64)(fb_loc & 0xFFFF) << 24;
++
++	if (base == adev->gmc.vram_start)
++		return false;
++
++	dev_info(adev->dev,
++		 "VRAM moved to 0x%llx (MC_VM_FB_LOCATION 0x%08x), restoring 0x%llx\n",
++		 base, fb_loc, adev->gmc.vram_start);
++	return true;
++}
++
+ /**
+  * gmc_v8_0_mc_program - program the GPU memory controller
+  *
+@@ -472,7 +494,7 @@ static void gmc_v8_0_mc_program(struct a
+ 	WREG32(mmMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR,
+ 	       adev->mem_scratch.gpu_addr >> 12);
+ 
+-	if (amdgpu_sriov_vf(adev)) {
++	if (amdgpu_sriov_vf(adev) || gmc_v8_0_vram_moved(adev)) {
+ 		tmp = ((adev->gmc.vram_end >> 24) & 0xFFFF) << 16;
+ 		tmp |= ((adev->gmc.vram_start >> 24) & 0xFFFF);
+ 		WREG32(mmMC_VM_FB_LOCATION, tmp);
+-- 
+2.43.0
+

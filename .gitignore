@@ -1,0 +1,4 @@
+build/
+*.ko
+*.ko.zst
+build.log

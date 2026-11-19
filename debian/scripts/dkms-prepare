@@ -1,0 +1,78 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# dkms-prepare PACKAGE SERIES
+#
+# Stage the DKMS package PACKAGE (<driver>-dkms) from dkms/<driver>/ into
+# debian/generated/PACKAGE/:
+#   src/        driver tree to install to /usr/src/<name>-<version>/
+#   dkms.conf   the driver's dkms.conf plus the fail-safe guard below
+#   name, version
+# and write debian/PACKAGE.{postinst,postrm,triggers} from the templates in
+# debian/scripts/. Generic: works for any dkms/<driver>/ that follows the
+# amdgpu-mbp133 layout. Run from the source package root.
+set -euo pipefail
+
+pkg="$1"
+series="$2"
+drv="${pkg%-dkms}"
+src="dkms/$drv"
+out="debian/generated/$pkg"
+tmpl="debian/scripts"
+
+die() { echo "dkms-prepare: $pkg: $*" >&2; exit 1; }
+
+[ -f "$src/dkms.conf" ] || die "$src/dkms.conf not found (is the driver directory in the tree?)"
+
+# Read the name and version the way DKMS does (dkms.conf is a bash fragment).
+# shellcheck disable=SC2016
+read -r name version < <(bash -c 'kernelver=; kernel_source_dir=; . "$1" >/dev/null 2>&1; echo "$PACKAGE_NAME $PACKAGE_VERSION"' _ "$src/dkms.conf")
+[ "$name" = "$drv" ] || die "PACKAGE_NAME in $src/dkms.conf is '$name', expected '$drv'"
+[[ "$version" =~ ^[0-9][-+.~0-9a-zA-Z]*$ ]] || die "invalid PACKAGE_VERSION '$version' in $src/dkms.conf"
+# The linux-source guard (debian/scripts/dkms-guard.conf.in) is also in each
+# repository dkms.conf, so that a manual "dkms install" from a checkout is just
+# as safe. If present there it must be identical to the template; the packaged
+# dkms.conf always gets exactly one copy, from the template. Any other
+# BUILD_EXCLUSIVE_KERNEL (a static pin would skip the module for good after
+# the first kernel update) is commented out.
+guard_tmpl="$tmpl/dkms-guard.conf.in"
+guard_begin='^# >>> mbp133 linux-source guard'
+guard_end='^# <<< mbp133 linux-source guard'
+if grep -qE "$guard_begin" "$src/dkms.conf"; then
+	sed -n "/$guard_begin/,/$guard_end/p" "$src/dkms.conf" | cmp -s - "$guard_tmpl" ||
+		die "the guard block in $src/dkms.conf differs from $guard_tmpl; copy the template"
+fi
+conf_rest="$(sed "/$guard_begin/,/$guard_end/d" "$src/dkms.conf")"
+if grep -qE '^[[:space:]]*BUILD_EXCLUSIVE_KERNEL=' <<< "$conf_rest"; then
+	echo "dkms-prepare: $pkg: commenting out a static BUILD_EXCLUSIVE_KERNEL in $src/dkms.conf"
+fi
+
+rm -rf "$out"
+mkdir -p "$out/src"
+# Everything DKMS may need, i.e. all but the dkms.conf (installed by dh_dkms),
+# build leftovers, documentation and local developer tools (tools/).
+tar -C "$src" --exclude=./dkms.conf --exclude=./build --exclude=./tools \
+	--exclude='*.md' --exclude='*.ko' --exclude='*.ko.*' --exclude='*.o' \
+	--exclude='*.cmd' --exclude='*.orig' --exclude='*.rej' --exclude='*.log' \
+	-cf - . | tar -C "$out/src" -xf -
+find "$out/src" -mindepth 1 -type d -empty -delete
+[ -n "$(ls -A "$out/src")" ] || die "$src contains nothing besides dkms.conf"
+# Shared build logic sourced by build.sh (found next to it once installed).
+if grep -q mbp133-dkms-build.sh "$src/build.sh" 2>/dev/null; then
+	install -m 0644 dkms/mbp133-dkms-build.sh "$out/src/mbp133-dkms-build.sh"
+fi
+
+{
+	sed -E 's/^[[:space:]]*BUILD_EXCLUSIVE_KERNEL=.*/# (static BUILD_EXCLUSIVE_KERNEL removed by the packaging, see below)/' <<< "$conf_rest" |
+		sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+	echo
+	cat "$guard_tmpl"
+} > "$out/dkms.conf"
+echo "$name" > "$out/name"
+echo "$version" > "$out/version"
+
+for f in postinst prerm postrm triggers; do
+	sed -e "s/@NAME@/$name/g" -e "s/@VERSION@/$version/g" -e "s/@SERIES@/$series/g" \
+		"$tmpl/dkms-package.$f.in" > "debian/$pkg.$f"
+done
+
+echo "dkms-prepare: $pkg: staged $name/$version from $src"

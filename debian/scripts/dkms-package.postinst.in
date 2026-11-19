@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# postinst for the @NAME@ DKMS package (generated from
+# debian/scripts/dkms-package.postinst.in).
+set -e
+
+#DEBHELPER#
+
+refresh_initramfs() {
+	# The module may be part of the initramfs (amdgpu and thunderbolt are):
+	# update the initramfs of every kernel it is now installed for, plus the
+	# kernels the old version was installed for (recorded by the old prerm on
+	# upgrade; it may not be rebuilt for all of them). The newest kernel goes
+	# through dracut's dpkg trigger (once, at the end).
+	kernels="$(dkms status -m @NAME@ -v @VERSION@ 2>/dev/null |
+		sed -n 's/^[^,]*, \([^,]*\), [^:]*: installed.*/\1/p')"
+	if [ -r /run/mbp133/@NAME@.kernels ]; then
+		# shellcheck disable=SC2046,SC2086  # word lists of kernel versions
+		kernels="$(printf '%s\n' $kernels $(cat /run/mbp133/@NAME@.kernels) | sort -u)"
+		rm -f /run/mbp133/@NAME@.kernels
+	fi
+	if [ -x /usr/libexec/mbp133/initramfs-refresh ]; then
+		# shellcheck disable=SC2086
+		/usr/libexec/mbp133/initramfs-refresh $kernels || true
+	elif command -v update-initramfs >/dev/null 2>&1; then
+		update-initramfs -u || true
+	fi
+}
+
+case "$1" in
+configure)
+	refresh_initramfs
+	;;
+triggered)
+	# linux-source-@SERIES@ changed: build for the kernel it belongs to, if
+	# the kernel upgrade ran before the new linux-source was unpacked.
+	/usr/libexec/mbp133/dkms-rebuild "@NAME@" "@VERSION@" || true
+	;;
+esac
+
+exit 0

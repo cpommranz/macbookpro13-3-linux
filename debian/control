@@ -1,0 +1,111 @@
+Source: mbp133-support
+Section: kernel
+# The maintainer address must match the GPG key used for signing uploads.
+Maintainer: Christian Pommranz <christian@pommranz.de>
+Build-Depends: debhelper-compat (= 13),
+               dh-sequence-dkms,
+Build-Depends-Indep: bzip2 <!nocheck>,
+                     linux-source-7.0.0 <!nocheck>,
+                     patch <!nocheck>,
+Standards-Version: 4.7.4
+Homepage: https://github.com/cpommranz/macbookpro13-3-linux
+Vcs-Browser: https://github.com/cpommranz/macbookpro13-3-linux
+Vcs-Git: https://github.com/cpommranz/macbookpro13-3-linux.git
+
+Package: mbp133-support
+Architecture: all
+Section: admin
+Depends: amdgpu-mbp133-dkms (= ${binary:Version}),
+         brcmfmac-mbp133-dkms (= ${binary:Version}),
+         mbp133-dkms-common (= ${binary:Version}),
+         thunderbolt-mbp133-dkms (= ${binary:Version}),
+         ${misc:Depends},
+Recommends: network-manager,
+Description: configuration and tools for MacBookPro13,3 laptops
+ Configuration for the Apple MacBookPro13,3 (15", 2016) on Ubuntu:
+ .
+  * udev rule that makes the Intel iGPU GNOME's primary GPU, but only when
+    the firmware booted on it (boot_vga), so the panel never ends up on a
+    GPU that cannot drive it;
+  * hybrid suspend: deep (S3) only when nothing is attached to USB-C and
+    the patched drivers are active, s2idle otherwise; a boot-time check
+    logs a warning when the driver fixes are not active;
+  * brcmfmac module options for the BCM43602 Wi-Fi;
+  * mbp-report, a diagnostic report for support requests, and
+    mbp-sleeptest, an automated suspend/resume test.
+ .
+ It pulls in the patched amdgpu, thunderbolt and brcmfmac DKMS modules.
+
+Package: mbp133-dkms-common
+Architecture: all
+Depends: dkms (>= 3.0.11),
+         ${misc:Depends},
+Description: fail-safe DKMS policy and helpers for MacBookPro13,3 modules
+ Shared part of the *-mbp133-dkms packages:
+ .
+  * /etc/dkms/no-autoinstall-errors, so that a DKMS module that fails to
+    build never makes apt, unattended-upgrades or a kernel upgrade fail
+    (the stock in-tree module is used instead). This applies to every DKMS
+    module on the system.
+  * helpers that rebuild the modules when the linux-source package is
+    updated after the kernel and update the affected initramfs images.
+
+Package: amdgpu-mbp133-dkms
+Architecture: all
+Depends: bzip2,
+         dkms (>= 3.0.11),
+         linux-source-7.0.0,
+         make,
+         mbp133-dkms-common (= ${binary:Version}),
+         patch,
+         linux-headers-generic-hwe-26.04 | linux-headers-generic,
+         ${misc:Depends},
+Description: patched amdgpu driver for MacBookPro13,3 (DKMS)
+ Builds amdgpu from the Ubuntu linux-source package that matches the
+ running kernel, with fixes for the Radeon Pro 450/455 of the
+ MacBookPro13,3 (suspend to RAM), and installs it to updates/dkms where it
+ takes precedence over the in-tree driver.
+ .
+ If linux-source does not match a kernel's ABI, the module is not built for
+ that kernel and the stock driver stays in use; mbp133-support then keeps
+ suspend on s2idle.
+
+Package: thunderbolt-mbp133-dkms
+Architecture: all
+Depends: bzip2,
+         dkms (>= 3.0.11),
+         linux-source-7.0.0,
+         make,
+         mbp133-dkms-common (= ${binary:Version}),
+         patch,
+         linux-headers-generic-hwe-26.04 | linux-headers-generic,
+         ${misc:Depends},
+Description: patched thunderbolt driver for MacBookPro13,3 (DKMS)
+ Builds thunderbolt from the Ubuntu linux-source package that matches the
+ running kernel, with fixes for the Alpine Ridge Thunderbolt 3 controllers
+ of the MacBookPro13,3 (power management across suspend), and installs it
+ to updates/dkms where it takes precedence over the in-tree driver.
+ .
+ If linux-source does not match a kernel's ABI, the module is not built for
+ that kernel and the stock driver stays in use; mbp133-support then keeps
+ suspend on s2idle.
+
+Package: brcmfmac-mbp133-dkms
+Architecture: all
+Depends: bzip2,
+         dkms (>= 3.0.11),
+         linux-source-7.0.0,
+         make,
+         mbp133-dkms-common (= ${binary:Version}),
+         patch,
+         linux-headers-generic-hwe-26.04 | linux-headers-generic,
+         ${misc:Depends},
+Description: patched brcmfmac driver for MacBookPro13,3 (DKMS)
+ Builds brcmfmac from the Ubuntu linux-source package that matches the
+ running kernel, with fixes for the BCM43602 Wi-Fi of the MacBookPro13,3
+ (re-initialisation after suspend), and installs it to updates/dkms where
+ it takes precedence over the in-tree driver.
+ .
+ If linux-source does not match a kernel's ABI, the module is not built for
+ that kernel and the stock driver stays in use; mbp133-support then keeps
+ suspend on s2idle.

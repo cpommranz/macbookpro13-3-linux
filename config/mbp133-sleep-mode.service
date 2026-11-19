@@ -1,0 +1,28 @@
+# MacBookPro13,3: pick deep (S3) or s2idle right before every suspend.
+# s2idle if a Thunderbolt/USB-C device is attached (it would be lost in S3),
+# deep otherwise. See docs/sleep-mode.md.
+#
+# sleep.target is pulled in by every sleep operation (suspend from GNOME, lid
+# close via logind, systemctl suspend, hybrid-sleep, suspend-then-hibernate),
+# and systemd-suspend.service etc. are ordered After=sleep.target, so this runs
+# to completion before systemd-sleep reads sleep.conf and writes
+# /sys/power/mem_sleep. If it fails or is skipped, the packaged fallback
+# mbp133-sleep.conf (s2idle) applies.
+[Unit]
+Description=Choose suspend mode for MacBookPro13,3 (deep or s2idle)
+Documentation=file:///usr/share/doc/mbp133-support/sleep-mode.md
+ConditionFirmware=smbios-field(product_name = MacBookPro13,3)
+DefaultDependencies=no
+Before=sleep.target
+
+[Service]
+Type=oneshot
+# Remove the previous decision first, so a failed run falls back to s2idle
+# instead of reusing a stale "deep".
+ExecStartPre=-/usr/bin/rm -f /run/systemd/sleep.conf.d/mbp133-zz-auto.conf
+ExecStart=/usr/libexec/mbp133/sleep-mode
+TimeoutStartSec=10s
+SyslogIdentifier=mbp133-sleep-mode
+
+[Install]
+WantedBy=sleep.target
