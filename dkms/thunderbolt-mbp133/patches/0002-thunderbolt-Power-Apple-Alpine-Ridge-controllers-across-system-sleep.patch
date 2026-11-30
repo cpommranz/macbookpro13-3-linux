@@ -61,7 +61,7 @@ Signed-off-by: Christian Pommranz <christian@pommranz.de>
 diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 --- /dev/null
 +++ b/drivers/thunderbolt/apple.c
-@@ -0,0 +1,857 @@
+@@ -0,0 +1,856 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Power management of Apple Thunderbolt 3 (Alpine Ridge) controllers
