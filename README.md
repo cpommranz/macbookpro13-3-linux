@@ -86,7 +86,21 @@ The 460 variant has the same GPU family but was not tested.
    `mbp-report` shows **NOT ACTIVE**. Update both packages and reboot into
    the matching kernel.
 
-2. Build the packages (details in `docs/packaging.md`):
+2. Install from the PPA (recommended) and reboot. Installing builds the
+   three drivers through DKMS; amdgpu alone takes about 10–15 minutes, so
+   let apt finish:
+
+   ```bash
+   sudo add-apt-repository ppa:cpommranz/macbookpro13-3-linux
+   sudo apt install mbp133-support
+   sudo reboot
+   ```
+
+   New versions are uploaded to `ppa:cpommranz/macbookpro13-3-linux-testing`
+   first and copied to the PPA above after testing. Use the testing PPA only
+   if you want to help test.
+
+   **Or build the packages yourself** (details in `docs/packaging.md`):
 
    ```bash
    sudo apt install build-essential dpkg-dev git
@@ -95,8 +109,7 @@ The 460 variant has the same GPU family but was not tested.
    dpkg-buildpackage -us -uc -b
    ```
 
-3. Install them and reboot. Installing builds the three drivers through
-   DKMS; amdgpu alone takes about 10–15 minutes, so let apt finish:
+   Then install them and reboot:
 
    ```bash
    sudo apt install ../mbp133-support_*_all.deb ../mbp133-dkms-common_*_all.deb \

@@ -30,6 +30,9 @@ linux-source; if one doesn't, the build fails. To skip that check:
 
 ## Install and check
 
+Prebuilt packages are in `ppa:cpommranz/macbookpro13-3-linux` (see
+`README.md`). To install packages you built yourself:
+
 ```bash
 sudo apt install ../mbp133-support_*_all.deb ../mbp133-dkms-common_*_all.deb \
     ../*-mbp133-dkms_*_all.deb
@@ -55,6 +58,22 @@ ever breaks the boot, choose an older kernel under "Advanced options" in GRUB
 
 An older kernel keeps the drivers it was built with until the next update of
 the driver packages, and uses the stock drivers after that.
+
+### Automatic updates from the PPA
+
+Ubuntu's unattended-upgrades only installs from `-security` by default. To
+get the PPA and the matching kernel, headers and `linux-source` from
+`-updates` automatically, create
+`/etc/apt/apt.conf.d/51mbp133-unattended-upgrades`:
+
+```
+Unattended-Upgrade::Origins-Pattern {
+        "origin=LP-PPA-cpommranz-macbookpro13-3-linux,codename=${distro_codename}";
+        "origin=Ubuntu,archive=${distro_codename}-updates";
+};
+```
+
+`sudo unattended-upgrade --dry-run --debug` shows whether the PPA is picked up.
 
 ## When the fixes are not active
 
