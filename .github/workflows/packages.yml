@@ -115,13 +115,21 @@ jobs:
           Components: main restricted universe multiverse
           Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
           EOF
+          # -proposed is NotAutomatic (priority 100). Give it the normal
+          # priority, so apt takes the highest version of headers and
+          # linux-source from any pocket: a new kernel in -proposed when
+          # there is one, otherwise the one in -updates. ("-t" would prefer
+          # even older versions that are still listed in -proposed.)
+          cat > /etc/apt/preferences.d/proposed.pref <<'EOF'
+          Package: *
+          Pin: release a=resolute-proposed
+          Pin-Priority: 500
+          EOF
 
       - name: Install kernel headers and linux-source
         run: |
           apt-get update
-          target=""
-          [ "${{ matrix.pocket }}" = proposed ] && target="-t resolute-proposed"
-          apt-get install $APT_OPTS $target linux-headers-generic-hwe-26.04 linux-source-7.0.0
+          apt-get install $APT_OPTS linux-headers-generic-hwe-26.04 linux-source-7.0.0
           src="$(dpkg-query -W -f='${Version}' linux-source-7.0.0)"
           kver="$(ls -d /lib/modules/*/build | sed 's#^/lib/modules/\([^/]*\)/build$#\1#' | sort -V | tail -n1)"
           echo "linux-source-7.0.0 $src, headers for $kver"
