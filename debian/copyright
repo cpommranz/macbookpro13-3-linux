@@ -7,7 +7,7 @@ Files: *
 Copyright: 2026 Christian Pommranz
 License: GPL-2
 
-Files: dkms/* patches/*
+Files: dkms/*
 Copyright: 2026 Christian Pommranz
 Comment: Patches against the Linux kernel. The patched files keep their
  original copyright and license, see the headers of the files in the Ubuntu
