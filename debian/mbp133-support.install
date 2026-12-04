@@ -14,4 +14,5 @@ config/mbp133-fixes-check.timer usr/lib/systemd/system/
 config/mbp133-sleep.conf usr/lib/systemd/sleep.conf.d/
 tools/mbp-report usr/bin/
 tools/mbp-sleeptest usr/sbin/
+config/dracut/90-mbp133-omit-amdgpu.conf usr/lib/dracut/dracut.conf.d/
 config/dracut/90-mbp133-omit-brcmfmac.conf usr/lib/dracut/dracut.conf.d/

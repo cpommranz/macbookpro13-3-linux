@@ -135,11 +135,14 @@ with s2idle only. In `sudo mbp-report`:
 - **Late linux-source:** a dpkg trigger on `/usr/src/linux-source-7.0.0`
   runs `dkms-rebuild`. A working build for the same kernel is only replaced
   after the new source has built successfully.
-- **Initramfs:** amdgpu and thunderbolt are in the initramfs. The packages
-  update the initramfs of every kernel the module is, or was, installed for.
-  brcmfmac is kept out of it (`config/dracut/90-mbp133-omit-brcmfmac.conf`),
-  because the DKMS brcmfmac would otherwise be included without
-  `brcmfmac-wcc`.
+- **Initramfs:** thunderbolt is in the initramfs. The packages update the
+  initramfs of every kernel the module is, or was, installed for. dracut
+  would include every loaded DKMS module; two are kept out:
+  - brcmfmac (`config/dracut/90-mbp133-omit-brcmfmac.conf`), because the
+    DKMS brcmfmac would be included without `brcmfmac-wcc`;
+  - amdgpu (`config/dracut/90-mbp133-omit-amdgpu.conf`), because it loaded
+    during the LUKS password prompt: Plymouth tried the Radeon's panel-less
+    eDP, the screen went black for a moment and keystrokes were lost.
 - **Headers:** the DKMS packages depend on
   `linux-headers-generic-hwe-26.04 | linux-headers-generic`; without headers
   DKMS builds nothing.
@@ -158,5 +161,5 @@ with s2idle only. In `sudo mbp-report`:
   sudo update-initramfs -u -k "$(uname -r)"
   ```
 
-  For brcmfmac, install `config/dracut/90-mbp133-omit-brcmfmac.conf` to
-  `/etc/dracut.conf.d/` first.
+  For amdgpu and brcmfmac, install the matching
+  `config/dracut/90-mbp133-omit-*.conf` to `/etc/dracut.conf.d/` first.

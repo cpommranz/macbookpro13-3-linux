@@ -7,7 +7,8 @@ set -e
 #DEBHELPER#
 
 refresh_initramfs() {
-	# The module may be part of the initramfs (amdgpu and thunderbolt are):
+	# The module may be part of the initramfs (thunderbolt is; amdgpu and
+	# brcmfmac are kept out of it):
 	# update the initramfs of every kernel it is now installed for, plus the
 	# kernels the old version was installed for (recorded by the old prerm on
 	# upgrade; it may not be rebuilt for all of them). The newest kernel goes

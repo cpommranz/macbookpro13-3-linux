@@ -5,8 +5,8 @@ set -e
 
 case "$1" in
 configure)
-	# /usr/lib/dracut/dracut.conf.d/90-mbp133-omit-brcmfmac.conf changes what
-	# goes into the initramfs. Inside dpkg this only activates dracut's
+	# /usr/lib/dracut/dracut.conf.d/90-mbp133-omit-{amdgpu,brcmfmac}.conf
+	# change what goes into the initramfs. Inside dpkg this only activates dracut's
 	# update-initramfs trigger.
 	if command -v update-initramfs >/dev/null 2>&1; then
 		update-initramfs -u || true

@@ -15,6 +15,9 @@ mbp133-support (1.1) UNRELEASED; urgency=medium
     controller is revived in the background. It runtime suspended once the
     dead controller was removed, so the controller never came back after
     the device was unplugged.
+  * mbp133-support: keep amdgpu out of the initramfs. It loaded during the
+    LUKS password prompt; Plymouth tried the Radeon's panel-less eDP, the
+    screen went black for a moment and keystrokes were lost.
 
  -- Christian Pommranz <christian@pommranz.de>  Fri, 04 Dec 2026 21:00:00 +0100
 
