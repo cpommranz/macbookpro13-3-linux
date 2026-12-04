@@ -1,3 +1,23 @@
+mbp133-support (1.1) UNRELEASED; urgency=medium
+
+  * Support the MacBookPro14,3 (15", 2017):
+    - thunderbolt-mbp133-dkms: use the force power GPIOs on the 14,3 too
+      (same pads and ACPI table as the 13,3).
+    - mbp133-sleep-mode, mbp133-fixes-check: also run on the 14,3.
+    - 72-mbp133-intel-primary.rules: also on the 14,3 (mutter picked the
+      Radeon there as well).
+    - New 72-mbp143-wifi-nod3cold.rules: keep the Wi-Fi's root port in D0
+      during sleep, otherwise Apple's RP01._PS3 leaves the Wi-Fi unreachable
+      after every suspend.
+    - Model-neutral messages in mbp133-fixes-check, mbp-report and
+      mbp-sleeptest.
+  * thunderbolt-mbp133-dkms: keep the root port awake while a lost
+    controller is revived in the background. It runtime suspended once the
+    dead controller was removed, so the controller never came back after
+    the device was unplugged.
+
+ -- Christian Pommranz <christian@pommranz.de>  Fri, 04 Dec 2026 21:00:00 +0100
+
 mbp133-support (1.0) resolute; urgency=medium
 
   * Initial public release.
