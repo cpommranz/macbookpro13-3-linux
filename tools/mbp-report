@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# mbp-report: diagnostic summary for MacBookPro13,3 laptops running the
+# mbp-report: diagnostic summary for MacBookPro13,3/14,3 laptops running the
 # mbp133-support packages. Read-only; safe to run at any time.
 #
 #   mbp-report [-o FILE]
@@ -34,7 +34,7 @@ pkgver() { dpkg-query -W -f='${db:Status-Abbrev} ${Version}' "$1" 2>/dev/null ||
 sec "System"
 kv "date" "$(date -Is)"
 model="$(rd /sys/class/dmi/id/product_name)"
-kv "model" "$model$([ "$model" = MacBookPro13,3 ] || echo '  (WARNING: not a MacBookPro13,3)')"
+kv "model" "$model$(case $model in MacBookPro13,3|MacBookPro14,3) ;; *) echo '  (WARNING: not a MacBookPro13,3 or 14,3)' ;; esac)"
 kv "firmware" "$(rd /sys/class/dmi/id/bios_version)"
 # shellcheck source=/dev/null
 kv "os" "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"

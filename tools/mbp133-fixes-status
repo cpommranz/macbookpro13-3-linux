@@ -77,9 +77,9 @@ done
 
 if [ "$log" = 1 ]; then
 	if [ "$all" = 0 ]; then
-		echo "<6>MacBookPro13,3 driver fixes active for $kver:$summary"
+		echo "<6>MacBook Pro driver fixes active for $kver:$summary"
 	else
-		echo "<4>WARNING: MacBookPro13,3 driver fixes NOT active for $kver:$summary." \
+		echo "<4>WARNING: MacBook Pro driver fixes NOT active for $kver:$summary." \
 			"Suspend uses s2idle only (no S3). Run 'mbp-report' for details."
 	fi
 fi

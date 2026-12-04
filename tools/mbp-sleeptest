@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# mbp-sleeptest: automated suspend/resume test for MacBookPro13,3.
+# mbp-sleeptest: automated suspend/resume test for MacBookPro13,3 and 14,3.
 #
 #   sudo mbp-sleeptest [-m deep|s2idle] [-s wake_after_seconds] [-n cycles] [-o logdir]
 #
