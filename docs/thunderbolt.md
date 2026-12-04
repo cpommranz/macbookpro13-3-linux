@@ -45,7 +45,8 @@ thunderbolt 0000:06:00.0: not ready 1023ms after resume; giving up
   attached.
 - Waking from s2idle with a dock takes about 6.5 s, because of Apple's slow
   power-on method for the dock's controller.
-- Only the MacBookPro13,3 is covered. Other Alpine Ridge Macs fall back to
+- Only the MacBookPro13,3 and 14,3 are covered (same pads, same ACPI
+  table "TbtPEG12"). Other Alpine Ridge Macs fall back to
   slower methods, and are untested.
 
 ## Technical details

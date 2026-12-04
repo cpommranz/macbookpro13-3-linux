@@ -61,7 +61,7 @@ Signed-off-by: Christian Pommranz <christian@pommranz.de>
 diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 --- /dev/null
 +++ b/drivers/thunderbolt/apple.c
-@@ -0,0 +1,866 @@
+@@ -0,0 +1,867 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Power management of Apple Thunderbolt 3 (Alpine Ridge) controllers
@@ -115,7 +115,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 + *  - pm_suspend_via_firmware()/pm_suspend_no_platform() telling S3 from
 + *    suspend-to-idle;
 + *  - Apple's ACPI: NHI0.SXFP, UPSB._PS0, \_SB.GGDV/SGDI and the GPIO pad
-+ *    numbers of the MacBookPro13,3, the root port's LTSSM register.
++ *    numbers of the MacBookPro13,3/14,3, the root port's LTSSM register.
 + */
 +
 +#include <linux/acpi.h>
@@ -172,7 +172,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +#define TB_APPLE_ROOT_PORT_LTSSM	0xc74
 +#define TB_APPLE_ROOT_PORT_LTSSM_MASK	GENMASK(3, 0)
 +
-+/* MacBookPro13,3 power GPIO pads, see tb_apple_pm_find_gpios() */
++/* MacBookPro13,3/14,3 power GPIO pads, see tb_apple_pm_find_gpios() */
 +#define TB_APPLE_MBP133_PEG1_FORCE_PWR	0x01070004
 +#define TB_APPLE_MBP133_PEG1_XHCI_PWR	0x01070007
 +#define TB_APPLE_MBP133_PEG2_FORCE_PWR	0x01070005
@@ -765,12 +765,12 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +}
 +
 +/*
-+ * The force power and xHCI power pads of the 2016 15" MacBook Pro, in
-+ * the encoding of Apple's \_SB.SGDI/SGDO/GGDV methods (group << 16 | pad),
-+ * as used by SSDT "TbtPEG12": PEG1 (left ports) 0x01070004/0x01070007,
-+ * PEG2 (right ports) 0x01070005/0x01070008.  Keyed on DMI because other
-+ * Macs use other pads.  Without them Apple's (slow) _PS0 is used to
-+ * power on.
++ * The force power and xHCI power pads of the 2016 and 2017 15" MacBook
++ * Pro (MacBookPro13,3 and 14,3, same SSDT "TbtPEG12"), in the encoding of
++ * Apple's \_SB.SGDI/SGDO/GGDV methods (group << 16 | pad): PEG1 (left
++ * ports) 0x01070004/0x01070007, PEG2 (right ports) 0x01070005/0x01070008.
++ * Keyed on DMI because other Macs use other pads.  Without them Apple's
++ * (slow) _PS0 is used to power on.
 + */
 +static void tb_apple_pm_find_gpios(struct tb_apple_pm_hw *hw)
 +{
@@ -778,7 +778,8 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	char name[ACPI_NAMESEG_SIZE + 1] = {};
 +	struct acpi_buffer buf = { sizeof(name), name };
 +
-+	if (!root || !dmi_match(DMI_PRODUCT_NAME, "MacBookPro13,3"))
++	if (!root || !(dmi_match(DMI_PRODUCT_NAME, "MacBookPro13,3") ||
++		       dmi_match(DMI_PRODUCT_NAME, "MacBookPro14,3")))
 +		return;
 +	if (ACPI_FAILURE(acpi_get_name(root, ACPI_SINGLE_NAME, &buf)))
 +		return;
