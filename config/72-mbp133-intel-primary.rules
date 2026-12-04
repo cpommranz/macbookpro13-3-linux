@@ -1,4 +1,4 @@
-# MacBookPro13,3, "Radeon on" setup: make the Intel iGPU (0000:00:02.0) GNOME's
+# MacBookPro13,3 and 14,3, "Radeon on" setup: make the Intel iGPU (0000:00:02.0) GNOME's
 # primary GPU. Otherwise mutter picks the Radeon "from builtin panel presence",
 # because amdgpu reports its unusable eDP-2 connector as "connected" even though
 # the panel is driven by i915. The Radeon then only drives the external monitors
@@ -13,5 +13,5 @@
 # here the card's PCI device, so the Radeon (0000:01:00.0) can never match.
 SUBSYSTEM=="drm", KERNEL=="card[0-9]*", \
   KERNELS=="0000:00:02.0", ATTRS{boot_vga}=="1", \
-  ATTR{[dmi/id]product_name}=="MacBookPro13,3", \
+  ATTR{[dmi/id]product_name}=="MacBookPro13,3|MacBookPro14,3", \
   TAG+="mutter-device-preferred-primary"
