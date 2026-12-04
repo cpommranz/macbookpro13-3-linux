@@ -61,7 +61,7 @@ Signed-off-by: Christian Pommranz <christian@pommranz.de>
 diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 --- /dev/null
 +++ b/drivers/thunderbolt/apple.c
-@@ -0,0 +1,856 @@
+@@ -0,0 +1,866 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Power management of Apple Thunderbolt 3 (Alpine Ridge) controllers
@@ -126,6 +126,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +#include <linux/moduleparam.h>
 +#include <linux/pci.h>
 +#include <linux/platform_data/x86/apple.h>
++#include <linux/pm_runtime.h>
 +#include <linux/slab.h>
 +#include <linux/suspend.h>
 +#include <linux/workqueue.h>
@@ -611,12 +612,22 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	pci_dev_get(dst->nhi);
 +}
 +
++static void tb_apple_pm_free_revive(struct tb_apple_pm_revive *rev)
++{
++	pm_runtime_put(&rev->hw.root->dev);
++	tb_apple_pm_put_hw(&rev->hw);
++	kfree(rev);
++}
++
 +/*
 + * Background recovery: remove the dead hierarchy (the NHI goes away, so
 + * the Thunderbolt domain and its devices are unregistered), then power
 + * cycle the controller, first after 30 s, then at doubling intervals up to
 + * 10 min.  While a device is attached this has no effect; once it is
 + * unplugged the controller comes back and the root port is rescanned.
++ * The revive holds a runtime PM reference on the root port: with the
++ * hierarchy removed it would runtime suspend, its link would go down and
++ * the controller could never answer.
 + */
 +static void tb_apple_pm_revive_work(struct work_struct *work)
 +{
@@ -672,8 +683,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	}
 +	list_del(&rev->node);
 +	mutex_unlock(&tb_apple_pm_revive_lock);
-+	tb_apple_pm_put_hw(hw);
-+	kfree(rev);
++	tb_apple_pm_free_revive(rev);
 +}
 +
 +static void tb_apple_pm_complete(struct device *dev)
@@ -689,14 +699,15 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	if (!rev)
 +		return;
 +	tb_apple_pm_get_hw(&rev->hw, &pm->hw);
++	/* Still active here: system resume holds it until its complete() */
++	pm_runtime_get_noresume(&rev->hw.root->dev);
 +	rev->interval_s = TB_APPLE_PM_REVIVE_MIN_S;
 +	INIT_DELAYED_WORK(&rev->work, tb_apple_pm_revive_work);
 +
 +	mutex_lock(&tb_apple_pm_revive_lock);
 +	if (tb_apple_pm_stopping) {
 +		mutex_unlock(&tb_apple_pm_revive_lock);
-+		tb_apple_pm_put_hw(&rev->hw);
-+		kfree(rev);
++		tb_apple_pm_free_revive(rev);
 +		return;
 +	}
 +	list_add_tail(&rev->node, &tb_apple_pm_revive_list);
@@ -890,8 +901,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	list_for_each_entry_safe(rev, tmp, &tb_apple_pm_revive_list, node) {
 +		cancel_delayed_work_sync(&rev->work);
 +		list_del(&rev->node);
-+		tb_apple_pm_put_hw(&rev->hw);
-+		kfree(rev);
++		tb_apple_pm_free_revive(rev);
 +	}
 +}
 +
