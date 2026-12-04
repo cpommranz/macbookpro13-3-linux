@@ -1,0 +1,13 @@
+# MacBookPro14,3, BCM43602 Wi-Fi (Apple subsystem 106b:0173): keep the Wi-Fi's
+# root port (ACPI RP01) in D0 during system sleep.
+#
+# When Linux puts that port into D3, Apple's RP01._PS3 runs. For an OS other
+# than macOS it puts the link into L2/3 and holds the chip in reset; _PS0 only
+# releases the reset and never brings the link back, so the Wi-Fi is gone
+# after every suspend until a reboot. With d3cold_allowed=0 on the Wi-Fi the
+# PCI core keeps the bridge above it in D0, and _PS3 never runs. The chip
+# itself still goes to D3hot. The MacBookPro13,3's _PS3 does nothing in this
+# case. See docs/wifi.md.
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x14e4", ATTR{device}=="0x43ba", \
+  ATTR{subsystem_vendor}=="0x106b", ATTR{subsystem_device}=="0x0173", \
+  ATTR{d3cold_allowed}="0"

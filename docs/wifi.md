@@ -58,6 +58,30 @@ MacBookPro13,3.
   `brcmfmac-wcc`, otherwise firmware setup fails, so `mbp133-support` ships
   `config/dracut/90-mbp133-omit-brcmfmac.conf`.
 
+## MacBookPro14,3: Wi-Fi gone after every suspend
+
+On the MacBookPro14,3 the Wi-Fi disappears after every suspend (s2idle and
+S3) until a reboot:
+
+```
+brcmfmac 0000:03:00.0: Unable to change power state from D3hot to D0, device inaccessible
+brcmfmac: brcmf_pcie_probe: failed 14e4:43ba
+```
+
+When Linux puts the Wi-Fi's root port (ACPI `RP01`) into D3, Apple's
+`RP01._PS3` runs. On the 14,3, for an OS other than macOS, it puts the link
+into L2/3 and holds the chip in reset. `_PS0` only releases the reset, so the
+link never comes back. On the 13,3 the same method does nothing in this case.
+
+`mbp133-support` ships `config/72-mbp143-wifi-nod3cold.rules`. It sets
+`d3cold_allowed=0` on this Wi-Fi (subsystem 106b:0173), so the PCI core keeps
+the root port in D0 and `_PS0`/`_PS3` never run. The chip itself still goes
+to D3hot.
+
+The brcmfmac patch above is not needed on the 14,3 when the Wi-Fi firmware
+from [mbp143-wifi](https://github.com/dnlbtz/mbp143-wifi) is used: it sets the
+same chipcontrol bits.
+
 ## Other Wi-Fi issues
 
 This project focuses on fixes for sleep-related issues. General Wi-Fi
