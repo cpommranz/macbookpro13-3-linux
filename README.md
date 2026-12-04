@@ -1,7 +1,8 @@
 # macbookpro13-3-linux
 
-Driver fixes and configuration for the Apple **MacBookPro13,3** (15", 2016,
-Touch Bar, Radeon Pro 450/455) on **Ubuntu 26.04**. Suspend works properly
+Driver fixes and configuration for the Apple **MacBookPro13,3** (15", 2016)
+and **MacBookPro14,3** (15", 2017), both with Touch Bar and Radeon, on
+**Ubuntu 26.04**. Suspend works properly
 with them:
 
 - the **Radeon** survives deep sleep (S3);
@@ -15,13 +16,13 @@ Everything ships as Debian packages. Three patched drivers are built locally
 by DKMS from Ubuntu's own kernel source, and are rebuilt automatically on
 kernel updates.
 
-**Supported hardware: MacBookPro13,3 only** (MacBook Pro 15-inch, 2016,
-model A1707), with Ubuntu 26.04 and its `7.0.0-*-generic` kernel. It has been
-tested only on that machine. Some patches are generic (amdgpu gmc v8, and
+**Supported hardware: MacBookPro13,3 and MacBookPro14,3** (MacBook Pro
+15-inch, 2016 and 2017, model A1707), with Ubuntu 26.04 and its
+`7.0.0-*-generic` kernel. Some patches are generic (amdgpu gmc v8, and
 Thunderbolt 0001/0003/0004). The Thunderbolt power management (0002) is
-specific to Apple's Alpine Ridge controllers, with a DMI-keyed GPIO map, and
-the Wi-Fi patch is limited to the MacBookPro13,3 by DMI. The 2017 A1707
-(MacBookPro14,3) is not covered.
+specific to Apple's Alpine Ridge controllers, with a DMI-keyed GPIO map (the
+same on both models). The Wi-Fi patch is limited to the MacBookPro13,3 by
+DMI; the MacBookPro14,3 needs a udev rule instead (`docs/wifi.md`).
 
 **Not covered here:** the keyboard and trackpad (`applespi`, in mainline
 Linux), the Touch Bar (T1/iBridge, out-of-tree `apple-ibridge` drivers) and
@@ -178,8 +179,9 @@ active") explains what to check.
 
 ## Limitations
 
-- MacBookPro13,3 and Ubuntu 26.04 only. The patches in `dkms/*/patches/` may
-  help on other distributions, but are tested only on this machine.
+- MacBookPro13,3/14,3 and Ubuntu 26.04 only. The patches in
+  `dkms/*/patches/` may help on other distributions, but are tested only on
+  these machines.
 - No S3 with a Thunderbolt/USB-C device attached (s2idle is used instead).
 - Only the panel-on-Intel setup ("Radeon on") is supported. Without a loaded
   amdgpu, suspend stays on s2idle.

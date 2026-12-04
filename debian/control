@@ -21,8 +21,9 @@ Depends: amdgpu-mbp133-dkms (= ${binary:Version}),
          thunderbolt-mbp133-dkms (= ${binary:Version}),
          ${misc:Depends},
 Recommends: network-manager,
-Description: configuration and tools for MacBookPro13,3 laptops
- Configuration for the Apple MacBookPro13,3 (15", 2016) on Ubuntu:
+Description: configuration and tools for MacBookPro13,3/14,3 laptops
+ Configuration for the Apple MacBookPro13,3 (15", 2016) and MacBookPro14,3
+ (15", 2017) on Ubuntu:
  .
   * udev rule that makes the Intel iGPU GNOME's primary GPU, but only when
     the firmware booted on it (boot_vga), so the panel never ends up on a
@@ -40,7 +41,7 @@ Package: mbp133-dkms-common
 Architecture: all
 Depends: dkms (>= 3.0.11),
          ${misc:Depends},
-Description: fail-safe DKMS policy and helpers for MacBookPro13,3 modules
+Description: fail-safe DKMS policy and helpers for MacBookPro13,3/14,3 modules
  Shared part of the *-mbp133-dkms packages:
  .
   * /etc/dkms/no-autoinstall-errors, so that a DKMS module that fails to
@@ -60,7 +61,7 @@ Depends: bzip2,
          patch,
          linux-headers-generic-hwe-26.04 | linux-headers-generic,
          ${misc:Depends},
-Description: patched amdgpu driver for MacBookPro13,3 (DKMS)
+Description: patched amdgpu driver for MacBookPro13,3/14,3 (DKMS)
  Builds amdgpu from the Ubuntu linux-source package that matches the
  running kernel, with fixes for the Radeon Pro 450/455 of the
  MacBookPro13,3 (suspend to RAM), and installs it to updates/dkms where it
@@ -80,7 +81,7 @@ Depends: bzip2,
          patch,
          linux-headers-generic-hwe-26.04 | linux-headers-generic,
          ${misc:Depends},
-Description: patched thunderbolt driver for MacBookPro13,3 (DKMS)
+Description: patched thunderbolt driver for MacBookPro13,3/14,3 (DKMS)
  Builds thunderbolt from the Ubuntu linux-source package that matches the
  running kernel, with fixes for the Alpine Ridge Thunderbolt 3 controllers
  of the MacBookPro13,3 (power management across suspend), and installs it
