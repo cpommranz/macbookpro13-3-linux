@@ -52,7 +52,7 @@ To always use s2idle:
   while closing the lid) can be missed. The laptop then enters S3 with a
   device attached, and that device stays unusable until reboot (or replug it
   on the other side, if that side was empty).
-- Only MacBookPro13,3 is detected; on other machines the service does nothing
+- Only MacBookPro13,3 and 14,3 are detected; on other machines the service does nothing
   and the packaged s2idle default applies.
 
 ## Technical details

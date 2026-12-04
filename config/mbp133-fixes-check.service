@@ -1,4 +1,4 @@
-# MacBookPro13,3: log whether the patched drivers (amdgpu, thunderbolt,
+# MacBookPro13,3 and 14,3: log whether the patched drivers (amdgpu, thunderbolt,
 # brcmfmac from the *-mbp133-dkms packages) are active in the running kernel.
 # Started by mbp133-fixes-check.timer shortly after boot, when udev has loaded
 # the drivers. If they are not active (kernel not covered by the DKMS modules,
@@ -6,9 +6,10 @@
 # "failed" state, so it shows up in `systemctl --failed`; mbp133-sleep-mode
 # then keeps suspend on s2idle. See README.md and docs/packaging.md.
 [Unit]
-Description=Check that the MacBookPro13,3 driver fixes are active
+Description=Check that the MacBookPro13,3/14,3 driver fixes are active
 Documentation=file:///usr/share/doc/mbp133-support/README.md
-ConditionFirmware=smbios-field(product_name = MacBookPro13,3)
+ConditionFirmware=|smbios-field(product_name = MacBookPro13,3)
+ConditionFirmware=|smbios-field(product_name = MacBookPro14,3)
 
 [Service]
 Type=oneshot

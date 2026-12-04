@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# mbp133-sleep-mode: choose the suspend mode for the next suspend on a MacBookPro13,3.
+# mbp133-sleep-mode: choose the suspend mode for the next suspend on a MacBookPro13,3
+# or MacBookPro14,3.
 #
 #   mbp133-sleep-mode            decide and write the runtime sleep.conf drop-in (root)
 #   mbp133-sleep-mode --check    only print the decision, change nothing (any user)
@@ -37,8 +38,8 @@ case ${1-} in
 esac
 
 read -r product 2>/dev/null < /sys/class/dmi/id/product_name || product=
-if [ "$product" != "MacBookPro13,3" ]; then
-	echo "not a MacBookPro13,3 (${product:-unknown}), leaving the suspend mode alone"
+if [ "$product" != "MacBookPro13,3" ] && [ "$product" != "MacBookPro14,3" ]; then
+	echo "not a MacBookPro13,3 or 14,3 (${product:-unknown}), leaving the suspend mode alone"
 	[ "$check" = 1 ] || rm -f "$dropin"
 	exit 0
 fi
