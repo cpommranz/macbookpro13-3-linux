@@ -43,7 +43,10 @@ Handle it with Apple's ACPI methods:
    does not wait for them, the hierarchy is removed after resume (which
    unregisters the Thunderbolt domain) and the controller is power-cycled
    in the background (30 s, doubling up to 10 min) until it answers, i.e.
-   once the device was unplugged, and then rescanned.
+   once the device was unplugged, and then added again the way pciehp
+   adds a hot-plugged device, so the bridges get the root port's free bus
+   numbers (a plain rescan leaves one bus per hotplug port, too few for a
+   dock's PCIe switch).
 
 Parameters (read-only at runtime unless noted): apple_pm,
 apple_pm_suspend_off and apple_host_lc_sleep (0 never, 1 always, 2 S3
@@ -61,7 +64,7 @@ Signed-off-by: Christian Pommranz <christian@pommranz.de>
 diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 --- /dev/null
 +++ b/drivers/thunderbolt/apple.c
-@@ -0,0 +1,867 @@
+@@ -0,0 +1,905 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Power management of Apple Thunderbolt 3 (Alpine Ridge) controllers
@@ -114,6 +117,8 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 + *    parent and a DL_FLAG_STATELESS device link;
 + *  - pm_suspend_via_firmware()/pm_suspend_no_platform() telling S3 from
 + *    suspend-to-idle;
++ *  - pci_hp_add_bridge(), exported but declared only in drivers/pci/pci.h
++ *    (declared again below);
 + *  - Apple's ACPI: NHI0.SXFP, UPSB._PS0, \_SB.GGDV/SGDI and the GPIO pad
 + *    numbers of the MacBookPro13,3/14,3, the root port's LTSSM register.
 + */
@@ -133,6 +138,9 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +
 +#include "nhi.h"
 +#include "tb.h"
++
++/* drivers/pci/probe.c, EXPORT_SYMBOL_GPL; the header is drivers/pci/pci.h */
++int pci_hp_add_bridge(struct pci_dev *dev);
 +
 +/*
 + * All parameters except apple_pm_s2idle_ps0 are read in several PM phases
@@ -620,11 +628,47 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +}
 +
 +/*
++ * Add the revived controller again the way pciehp adds a hot-plugged
++ * device.  pci_rescan_bus() would give each hotplug downstream port of the
++ * controller only pci_hotplug_bus_size bus numbers (1 by default), so a
++ * dock's PCIe switch plugged in later gets none ("No bus number available
++ * for hot-added bridge") and its USB controller is missing.
++ * pci_hp_add_bridge() hands the root port's free bus numbers down to them,
++ * as the firmware does at boot.
++ */
++static void tb_apple_pm_readd(struct pci_dev *root)
++{
++	struct pci_bus *parent = root->subordinate;
++	struct pci_dev *dev;
++
++	if (!parent)
++		return;
++
++	pci_lock_rescan_remove();
++	dev = pci_get_slot(parent, PCI_DEVFN(0, 0));
++	if (dev) {
++		/* Not removed (or back already): only look for new devices */
++		pci_dev_put(dev);
++		pci_rescan_bus(parent);
++		goto out;
++	}
++	if (!pci_scan_slot(parent, PCI_DEVFN(0, 0)))
++		goto out;
++	for_each_pci_bridge(dev, parent)
++		pci_hp_add_bridge(dev);
++	pci_assign_unassigned_bridge_resources(root);
++	pcie_bus_configure_settings(parent);
++	pci_bus_add_devices(parent);
++out:
++	pci_unlock_rescan_remove();
++}
++
++/*
 + * Background recovery: remove the dead hierarchy (the NHI goes away, so
 + * the Thunderbolt domain and its devices are unregistered), then power
 + * cycle the controller, first after 30 s, then at doubling intervals up to
 + * 10 min.  While a device is attached this has no effect; once it is
-+ * unplugged the controller comes back and the root port is rescanned.
++ * unplugged the controller comes back and is added again.
 + * The revive holds a runtime PM reference on the root port: with the
 + * hierarchy removed it would runtime suspend, its link would go down and
 + * the controller could never answer.
@@ -659,10 +703,7 @@ diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
 +	if (tb_apple_pm_power_on(hw)) {
 +		dev_info(rdev, "Thunderbolt controller back after %u power cycles, rescanning\n",
 +			 rev->attempts);
-+		pci_lock_rescan_remove();
-+		if (hw->root->subordinate)
-+			pci_rescan_bus(hw->root->subordinate);
-+		pci_unlock_rescan_remove();
++		tb_apple_pm_readd(hw->root);
 +		goto done;
 +	}
 +

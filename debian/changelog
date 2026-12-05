@@ -15,6 +15,10 @@ mbp133-support (1.1) UNRELEASED; urgency=medium
     controller is revived in the background. It runtime suspended once the
     dead controller was removed, so the controller never came back after
     the device was unplugged.
+  * thunderbolt-mbp133-dkms: add a revived controller again the way pciehp
+    adds a hot-plugged device. The plain rescan left one bus number per
+    hotplug port, so a dock plugged in again got none and its USB and
+    Ethernet stayed missing until a reboot.
   * mbp133-support: keep amdgpu out of the initramfs. It loaded during the
     LUKS password prompt; Plymouth tried the Radeon's panel-less eDP, the
     screen went black for a moment and keystrokes were lost.
