@@ -27,8 +27,8 @@ Description: configuration and tools for MacBookPro13,3/14,3 laptops
  (15", 2017) on Ubuntu:
  .
   * udev rule that makes the Intel iGPU GNOME's primary GPU, but only when
-    the firmware booted on it (boot_vga), so the panel never ends up on a
-    GPU that cannot drive it;
+    the gmux routes the panel to it, so the panel never ends up on a GPU
+    that cannot drive it; panel fix after booting with a dock attached;
   * hybrid suspend: deep (S3) only when nothing is attached to USB-C and
     the patched drivers are active, s2idle otherwise; a boot-time check
     logs a warning when the driver fixes are not active;

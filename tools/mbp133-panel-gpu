@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp133-panel-gpu: print which GPU the internal panel is routed to, "intel"
+# or "radeon". Used by 72-mbp133-intel-primary.rules (root, from udev).
+#
+# Reads the gmux display switch (port 0x10; bit 0 set = Radeon, as apple-gmux
+# interprets it) through apple_gmux's debugfs files. If those are missing (no
+# debugfs, apple_gmux not loaded), falls back to the boot GPU: "intel" only if
+# Intel is the boot VGA device.
+gmux=/sys/kernel/debug/apple_gmux
+if [ -w "$gmux/selected_port" ] && echo 16 2>/dev/null > "$gmux/selected_port"; then
+	b=$(od -An -tu1 -N1 "$gmux/selected_port_data" 2>/dev/null | tr -d ' ')
+	case $b in
+	'' | *[!0-9]*) ;;
+	*)
+		if [ $((b & 1)) = 1 ]; then echo radeon; else echo intel; fi
+		exit 0
+		;;
+	esac
+fi
+if [ "$(cat /sys/bus/pci/devices/0000:00:02.0/boot_vga 2>/dev/null)" = 1 ]; then
+	echo intel
+else
+	echo radeon
+fi

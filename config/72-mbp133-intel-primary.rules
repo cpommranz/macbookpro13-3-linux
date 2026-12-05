@@ -4,16 +4,18 @@
 # the panel is driven by i915. The Radeon then only drives the external monitors
 # (all Thunderbolt 3/USB-C DisplayPort outputs are wired to it).
 #
-# Only when Intel is the boot VGA device. With monitors attached at power-on,
-# Apple's EFI boots on the Radeon. The gmux keeps the panel on Intel (at least
-# on the 14,3; mbp133-i915.conf makes i915 drive it, see docs/panel.md), but
-# if the firmware ever routes the panel to the Radeon, preferring Intel would
-# leave GNOME on a GPU without a panel (black screen). So in that case no tag
-# is set and mutter picks the Radeon, which works either way.
+# Only when the gmux routes the panel to Intel (/usr/libexec/mbp133/panel-gpu).
+# That is also the case after a boot with monitors attached, when Apple's EFI
+# starts on the Radeon but keeps the panel on Intel (docs/panel.md). If the
+# panel is routed to the Radeon (e.g. after an NVRAM reset), preferring Intel
+# would leave GNOME on a GPU without a panel (black screen), so no tag is set
+# and mutter picks the Radeon. Without the gmux debugfs files the helper falls
+# back to the boot GPU.
 #
-# KERNELS and ATTRS{boot_vga} have to match on one and the same parent device,
-# here the card's PCI device, so the Radeon (0000:01:00.0) can never match.
+# KERNELS matches the card's PCI device, so the Radeon (0000:01:00.0) can never
+# match; PROGRAM only runs for the Intel card.
 SUBSYSTEM=="drm", KERNEL=="card[0-9]*", \
-  KERNELS=="0000:00:02.0", ATTRS{boot_vga}=="1", \
+  KERNELS=="0000:00:02.0", \
   ATTR{[dmi/id]product_name}=="MacBookPro13,3|MacBookPro14,3", \
+  PROGRAM="/usr/libexec/mbp133/panel-gpu", RESULT=="intel", \
   TAG+="mutter-device-preferred-primary"

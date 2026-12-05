@@ -23,6 +23,9 @@ mbp133-support (1.1) UNRELEASED; urgency=medium
     DDI_A_4_LANES, so i915 allowed only 2 lanes and rejected the panel's
     mode. New /usr/lib/modprobe.d/mbp133-i915.conf sets the bit before i915
     loads (docs/panel.md). Depends on python3.
+  * 72-mbp133-intel-primary.rules: prefer Intel whenever the gmux routes the
+    panel to it (new /usr/libexec/mbp133/panel-gpu), not only when Intel is
+    the boot GPU, so GNOME stays on Intel after booting with the dock.
 
  -- Christian Pommranz <christian@pommranz.de>  Fri, 04 Dec 2026 21:00:00 +0100
 

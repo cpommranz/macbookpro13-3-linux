@@ -42,9 +42,11 @@ do.
 
 ## Limitations
 
-- After such a boot, GNOME uses the Radeon as its primary GPU and copies the
-  panel's picture to Intel. Everything works, but the Radeon stays busy
-  until the next boot without the dock.
+- The password prompt for an encrypted disk appears only on the external
+  monitors: the firmware draws it through the Radeon.
+
+- GNOME's primary GPU follows the gmux (`/usr/libexec/mbp133/panel-gpu`),
+  so it stays on Intel after such a boot too.
 - Needs write access to the GPU's registers from user space before i915
   loads, i.e. no kernel lockdown (these Macs have no Secure Boot).
 - Tested on the MacBookPro14,3.

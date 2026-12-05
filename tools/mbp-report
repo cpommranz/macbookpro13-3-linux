@@ -123,6 +123,9 @@ fi
 if [ $root = 1 ] && [ -r /sys/kernel/debug/vgaswitcheroo/switch ]; then
 	sed 's/^/  vgaswitcheroo: /' /sys/kernel/debug/vgaswitcheroo/switch
 fi
+if [ $root = 1 ] && [ -x /usr/libexec/mbp133/panel-gpu ]; then
+	kv "  panel routed to" "$(/usr/libexec/mbp133/panel-gpu) (gmux)"
+fi
 
 sec "Suspend"
 kv "mem_sleep" "$(rd /sys/power/mem_sleep)"
