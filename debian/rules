@@ -42,6 +42,7 @@ execute_after_dh_install-indep:
 	# helpers in /usr/libexec/mbp133/ (renamed, so not in the .install files)
 	install -D -m 0755 tools/mbp133-sleep-mode debian/mbp133-support/usr/libexec/mbp133/sleep-mode
 	install -D -m 0755 tools/mbp133-fixes-status debian/mbp133-support/usr/libexec/mbp133/fixes-status
+	install -D -m 0755 tools/mbp133-ddi-a-4-lanes debian/mbp133-support/usr/libexec/mbp133/ddi-a-4-lanes
 
 override_dh_dkms:
 	set -e; for p in $(DKMS_PKGS); do \

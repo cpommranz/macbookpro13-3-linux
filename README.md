@@ -51,6 +51,8 @@ Polaris 11) with Linux, after suspend/resume (S3, deep sleep):
   CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=16
   ```
 - The dock's monitors stay dark after s2idle.
+- After booting with a dock or monitor attached, the internal panel stays
+  dark, also after unplugging the dock (`docs/panel.md`).
 
 The 460 variant has the same GPU family but was not tested.
 
@@ -120,7 +122,7 @@ The 460 variant has the same GPU family but was not tested.
 
 | Package | What it does |
 |---|---|
-| `mbp133-support` | Intel GPU as GNOME's primary GPU (only when the firmware booted on it), suspend mode chosen per suspend, check of the driver fixes after boot, Wi-Fi driver options, keeps the Wi-Fi and Radeon drivers out of the initramfs. Tools: `mbp-report`, `mbp-sleeptest`. |
+| `mbp133-support` | Intel GPU as GNOME's primary GPU (only when the firmware booted on it), suspend mode chosen per suspend, check of the driver fixes after boot, Wi-Fi driver options, keeps the Wi-Fi and Radeon drivers out of the initramfs, panel works after booting with the dock attached (`docs/panel.md`). Tools: `mbp-report`, `mbp-sleeptest`. |
 | `amdgpu-mbp133-dkms` | Patched Radeon driver (`docs/amdgpu.md`). |
 | `thunderbolt-mbp133-dkms` | Patched Thunderbolt driver (`docs/thunderbolt.md`). |
 | `brcmfmac-mbp133-dkms` | Patched Wi-Fi driver (`docs/wifi.md`). |

@@ -5,9 +5,11 @@
 # (all Thunderbolt 3/USB-C DisplayPort outputs are wired to it).
 #
 # Only when Intel is the boot VGA device. With monitors attached at power-on,
-# Apple's EFI boots on the Radeon and the gmux routes the panel to it; preferring
-# Intel then leaves GNOME on a GPU without a panel (black screen). In that case
-# no tag is set and mutter's own choice (the Radeon) is the right one.
+# Apple's EFI boots on the Radeon. The gmux keeps the panel on Intel (at least
+# on the 14,3; mbp133-i915.conf makes i915 drive it, see docs/panel.md), but
+# if the firmware ever routes the panel to the Radeon, preferring Intel would
+# leave GNOME on a GPU without a panel (black screen). So in that case no tag
+# is set and mutter picks the Radeon, which works either way.
 #
 # KERNELS and ATTRS{boot_vga} have to match on one and the same parent device,
 # here the card's PCI device, so the Radeon (0000:01:00.0) can never match.

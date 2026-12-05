@@ -18,6 +18,7 @@ Section: admin
 Depends: amdgpu-mbp133-dkms (= ${binary:Version}),
          brcmfmac-mbp133-dkms (= ${binary:Version}),
          mbp133-dkms-common (= ${binary:Version}),
+         python3,
          thunderbolt-mbp133-dkms (= ${binary:Version}),
          ${misc:Depends},
 Recommends: network-manager,

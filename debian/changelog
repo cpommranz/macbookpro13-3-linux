@@ -18,6 +18,11 @@ mbp133-support (1.1) UNRELEASED; urgency=medium
   * mbp133-support: keep amdgpu out of the initramfs. It loaded during the
     LUKS password prompt; Plymouth tried the Radeon's panel-less eDP, the
     screen went black for a moment and keystrokes were lost.
+  * mbp133-support: panel works after booting with a dock or monitor
+    attached. The firmware then boots on the Radeon and doesn't set
+    DDI_A_4_LANES, so i915 allowed only 2 lanes and rejected the panel's
+    mode. New /usr/lib/modprobe.d/mbp133-i915.conf sets the bit before i915
+    loads (docs/panel.md). Depends on python3.
 
  -- Christian Pommranz <christian@pommranz.de>  Fri, 04 Dec 2026 21:00:00 +0100
 

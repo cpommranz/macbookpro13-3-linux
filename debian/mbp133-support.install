@@ -1,6 +1,7 @@
 config/72-mbp133-intel-primary.rules usr/lib/udev/rules.d/
 config/72-mbp143-wifi-nod3cold.rules usr/lib/udev/rules.d/
 config/mbp133-brcmfmac.conf usr/lib/modprobe.d/
+config/mbp133-i915.conf usr/lib/modprobe.d/
 # Hybrid sleep mode (docs/sleep-mode.md): the service writes
 # /run/systemd/sleep.conf.d/mbp133-zz-auto.conf before every suspend. Drop-ins
 # are sorted by file name across /etc, /run and /usr/lib, so the fallback

@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# mbp133-ddi-a-4-lanes: give the panel all 4 DisplayPort lanes after a boot on
+# the Radeon. Run by /usr/lib/modprobe.d/mbp133-i915.conf right before i915
+# loads; does nothing unless Apple's firmware booted on the Radeon.
+#
+# With a monitor or dock attached at power-on, the firmware starts on the
+# Radeon but the gmux keeps the panel on the Intel GPU. The firmware then
+# doesn't set DDI_A_4_LANES (DDI_BUF_CTL(A) bit 4), so i915 allows only 2 of
+# the panel's 4 lanes and rejects its only mode (CLOCK_HIGH): the panel stays
+# dark, also after unplugging the dock. Port E, which would share the lanes,
+# isn't used on these models. See docs/panel.md.
+#
+#   mbp133-ddi-a-4-lanes [--check]    --check: only print what would be done
+dev=/sys/bus/pci/devices/0000:00:02.0
+read -r product 2>/dev/null < /sys/class/dmi/id/product_name || product=
+case $product in
+MacBookPro13,3 | MacBookPro14,3) ;;
+*) exit 0 ;;
+esac
+[ -r "$dev/boot_vga" ] || exit 0
+if [ "$(cat "$dev/boot_vga")" = 1 ]; then
+	[ "${1-}" = --check ] && echo "Intel is the boot GPU: nothing to do"
+	exit 0
+fi
+python3 -I - "$dev" "${1-}" <<'PY' | while read -r line; do
+import mmap, os, struct, sys
+
+dev, check = sys.argv[1], sys.argv[2] == "--check"
+DDI_BUF_CTL_A, DDI_A_4_LANES = 0x64000, 0x10
+with open(dev + "/config", "r+b", buffering=0) as cfg:
+    cfg.seek(4)
+    cmd = struct.unpack("<H", cfg.read(2))[0]
+    if not cmd & 0x2:  # memory decode off: the BAR would not answer
+        if check:
+            print("memory decode off; would enable it")
+            sys.exit(0)
+        cfg.seek(4)
+        cfg.write(struct.pack("<H", cmd | 0x2))
+fd = os.open(dev + "/resource0", os.O_RDWR | os.O_SYNC)
+m = mmap.mmap(fd, DDI_BUF_CTL_A + 0x1000, mmap.MAP_SHARED,
+              mmap.PROT_READ | mmap.PROT_WRITE)
+off = DDI_BUF_CTL_A
+v = struct.unpack("<I", m[off:off + 4])[0]
+if v & DDI_A_4_LANES:
+    print(f"DDI_BUF_CTL(A)=0x{v:08x}: DDI_A_4_LANES already set")
+elif check:
+    print(f"DDI_BUF_CTL(A)=0x{v:08x}: would set DDI_A_4_LANES")
+else:
+    m[off:off + 4] = struct.pack("<I", v | DDI_A_4_LANES)
+    n = struct.unpack("<I", m[off:off + 4])[0]
+    print(f"booted on the Radeon: DDI_BUF_CTL(A) 0x{v:08x} -> 0x{n:08x} (4 lanes for the panel)")
+PY
+	echo "$line"
+	echo "<6>mbp133-ddi-a-4-lanes: $line" > /dev/kmsg 2>/dev/null || true
+done
+exit 0
