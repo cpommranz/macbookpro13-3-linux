@@ -1,0 +1,4 @@
+# The i915 hook has to run a program before i915 loads (it sets DDI_A_4_LANES
+# after a boot on the Radeon, docs/panel.md). softdep can only load modules
+# and a udev rule runs too late, so "install" is the only way.
+mbp133-support: obsolete-command-in-modprobe.d-file install [usr/lib/modprobe.d/mbp133-i915.conf]
