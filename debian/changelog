@@ -1,4 +1,4 @@
-mbp133-support (1.2) UNRELEASED; urgency=medium
+mbp133-support (1.2) resolute; urgency=medium
 
   * brcmfmac-mbp133-dkms: Wi-Fi works again with kernel 7.0.0-45 and later
     (released as 7.0.0-48). The stable fix "wifi: brcmfmac: Set DMA direction
@@ -7,7 +7,7 @@ mbp133-support (1.2) UNRELEASED; urgency=medium
     firmware stops answering. New patch 0002 maps them bidirectionally again
     (docs/wifi.md).
 
- -- Christian Pommranz <christian@pommranz.de>  Thu, 10 Dec 2026 20:54:30 +0100
+ -- Christian Pommranz <christian@pommranz.de>  Thu, 10 Dec 2026 21:03:02 +0100
 
 mbp133-support (1.1) resolute; urgency=medium
 
