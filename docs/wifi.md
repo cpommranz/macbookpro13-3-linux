@@ -7,6 +7,8 @@ it again every time the driver starts the chip. Nothing needs to be
 configured.
 
 Package `brcmfmac-mbp133-dkms`, patch `dkms/brcmfmac-mbp133/patches/0001`.
+Patch `0002` fixes a separate problem in newer kernels, see
+[below](#wi-fi-dead-on-700-45-and-later-iommu).
 
 ## Symptom
 
@@ -81,6 +83,33 @@ to D3hot.
 The brcmfmac patch above is not needed on the 14,3 when the Wi-Fi firmware
 from [mbp143-wifi](https://github.com/dnlbtz/mbp143-wifi) is used: it sets the
 same chipcontrol bits.
+
+## Wi-Fi dead on 7.0.0-45 and later (IOMMU)
+
+**In short:** from Ubuntu kernel 7.0.0-45 on (first released as 7.0.0-48),
+the firmware loads, but Wi-Fi stops working as soon as it tries to connect,
+until the next boot. Patch `0002` fixes it; nothing needs to be configured.
+
+```
+DMAR: [DMA Read NO_PASID] Request device [03:00.0] fault addr 0xfff83000 [fault reason 0x06] PTE Read access is not set
+brcmfmac: brcmf_msgbuf_query_dcmd: Timeout on response for query command
+```
+
+7.0.0-45 picked up the stable fix "wifi: brcmfmac: Set DMA direction for
+msgbuf packet IDs". Before it, the driver dropped the DMA direction it asked
+for and mapped every buffer bidirectionally. Now the posted RX, event and
+ioctl response buffers are mapped `DMA_FROM_DEVICE`, i.e. write-only for the
+card. The BCM43602 firmware (7.35.177.61) also reads from them, so the Intel
+IOMMU blocks the read and the firmware stops answering. The stock module has
+the same code, so it is affected as well.
+
+Patch `0002` maps the RX buffers bidirectionally again, as before; TX stays
+`DMA_TO_DEVICE`. Unlike `0001` it is not limited by DMI: it applies to every
+card this module drives. Without the patch, booting with `iommu=pt` also
+avoids the fault.
+
+Tested on a MacBookPro13,3 with 7.0.0-48: connects, no DMAR faults, and
+Wi-Fi comes back after two S3 cycles with `mbp-sleeptest -m deep -n 2`.
 
 ## Other Wi-Fi issues
 

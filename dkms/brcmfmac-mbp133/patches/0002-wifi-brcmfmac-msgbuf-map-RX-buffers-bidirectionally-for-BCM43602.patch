@@ -1,0 +1,45 @@
+From: Christian Pommranz <christian@pommranz.de>
+Subject: [PATCH] wifi: brcmfmac: msgbuf: map RX buffers bidirectionally again
+
+Since "wifi: brcmfmac: Set DMA direction for msgbuf packet IDs" (Ubuntu
+7.0.0-45 and later, stable backport), the pktids keep the direction
+their caller passes, so the posted RX, event and ioctl response buffers
+are mapped DMA_FROM_DEVICE instead of DMA_BIDIRECTIONAL as before.
+
+The BCM43602 firmware (7.35.177.61) on the MacBookPro13,3 also reads
+from these buffers. With the Intel IOMMU in translated mode that read
+faults when the firmware joins a network:
+
+  DMAR: [DMA Read NO_PASID] Request device [03:00.0] fault addr ...
+        [fault reason 0x06] PTE Read access is not set
+
+after which every firmware command times out
+(brcmf_msgbuf_query_dcmd: Timeout on response for query command) and
+Wi-Fi is unusable until the next boot.
+
+Map the RX pool bidirectionally, as it effectively was before. TX stays
+DMA_TO_DEVICE.
+
+Signed-off-by: Christian Pommranz <christian@pommranz.de>
+---
+diff -urN a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
+@@ -1638,8 +1638,16 @@
+ 						     DMA_TO_DEVICE);
+ 	if (!msgbuf->tx_pktids)
+ 		goto fail;
++	/*
++	 * Not DMA_FROM_DEVICE: the BCM43602 firmware also reads from the
++	 * posted RX, event and ioctl response buffers. With an IOMMU a
++	 * write-only mapping makes that read fault (DMAR "PTE Read access
++	 * is not set") and the firmware then stops answering. These
++	 * buffers were mapped bidirectionally until the direction was
++	 * stored in the pktids.
++	 */
+ 	msgbuf->rx_pktids = brcmf_msgbuf_init_pktids(NR_RX_PKTIDS,
+-						     DMA_FROM_DEVICE);
++						     DMA_BIDIRECTIONAL);
+ 	if (!msgbuf->rx_pktids)
+ 		goto fail;
+ 

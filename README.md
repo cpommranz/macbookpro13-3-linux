@@ -6,7 +6,8 @@ and **MacBookPro14,3** (15", 2017), both with Touch Bar and Radeon, on
 with them:
 
 - the **Radeon** survives deep sleep (S3);
-- **Wi-Fi** (BCM43602) reconnects after S3;
+- **Wi-Fi** (BCM43602) reconnects after S3, and works with kernel 7.0.0-45
+  and later;
 - the **Thunderbolt 3/USB-C** controllers survive sleep, and a Thunderbolt
   dock with monitors keeps working across s2idle;
 - the suspend mode is chosen per suspend: deep (S3, low drain) when
@@ -18,11 +19,12 @@ kernel updates.
 
 **Supported hardware: MacBookPro13,3 and MacBookPro14,3** (MacBook Pro
 15-inch, 2016 and 2017, model A1707), with Ubuntu 26.04 and its
-`7.0.0-*-generic` kernel. Some patches are generic (amdgpu gmc v8, and
-Thunderbolt 0001/0003/0004). The Thunderbolt power management (0002) is
-specific to Apple's Alpine Ridge controllers, with a DMI-keyed GPIO map (the
-same on both models). The Wi-Fi patch is limited to the MacBookPro13,3 by
-DMI; the MacBookPro14,3 needs a udev rule instead (`docs/wifi.md`).
+`7.0.0-*-generic` kernel. Some patches are generic (amdgpu gmc v8,
+Thunderbolt 0001/0003/0004, and Wi-Fi 0002). The Thunderbolt power management
+(0002) is specific to Apple's Alpine Ridge controllers, with a DMI-keyed GPIO
+map (the same on both models). The Wi-Fi S3 patch (0001) is limited to the
+MacBookPro13,3 by DMI; the MacBookPro14,3 needs a udev rule instead
+(`docs/wifi.md`).
 
 **Not covered here:** the keyboard and trackpad (`applespi`, in mainline
 Linux), the Touch Bar (T1/iBridge, out-of-tree `apple-ibridge` drivers) and
