@@ -1,3 +1,14 @@
+mbp133-support (1.3) UNRELEASED; urgency=medium
+
+  * brcmfmac-mbp133-dkms: build again with kernel 7.0.0-57 and later. Those
+    have upstream's "wifi: brcmfmac: map msgbuf RX packet IDs bidirectional",
+    the same change as patch 0002, which then no longer applied. The DKMS
+    build (and dkms-check-patches) now skips a patch that is already in
+    linux-source; 0002's hunk is made identical to upstream's for that and
+    its code comment moved to the patch description.
+
+ -- Christian Pommranz <christian@pommranz.de>  Tue, 15 Dec 2026 12:00:00 +0100
+
 mbp133-support (1.2) resolute; urgency=medium
 
   * brcmfmac-mbp133-dkms: Wi-Fi works again with kernel 7.0.0-45 and later
