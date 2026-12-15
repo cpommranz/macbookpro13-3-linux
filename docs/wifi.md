@@ -111,6 +111,11 @@ avoids the fault.
 Tested on a MacBookPro13,3 with 7.0.0-48: connects, no DMAR faults, and
 Wi-Fi comes back after two S3 cycles with `mbp-sleeptest -m deep -n 2`.
 
+Upstream made the same change ("wifi: brcmfmac: map msgbuf RX packet IDs
+bidirectional", Ubuntu 7.0.0-57 and later). On those kernels the DKMS build
+finds `0002` already applied and skips it; the stock module is then fine in
+this respect too. `0002` stays for 7.0.0-45 to -56.
+
 ## Other Wi-Fi issues
 
 This project focuses on fixes for sleep-related issues. General Wi-Fi

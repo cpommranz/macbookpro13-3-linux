@@ -49,6 +49,13 @@ mbp_build() {
 	tar -xjf "$tarball" -C "$here/build" --strip-components=1 "$pkg/$MBP_EXTRACT"
 	for p in "$here"/patches/*.patch; do
 		[ -e "$p" ] || continue
+		# A patch that upstream has picked up (it reverses cleanly and does
+		# not apply forward) is skipped; anything else must apply.
+		if ! patch -p1 -d "$here/build" --forward --batch --dry-run < "$p" >/dev/null 2>&1 &&
+		   patch -p1 -d "$here/build" -R --batch --dry-run < "$p" >/dev/null 2>&1; then
+			echo "$MBP_NAME: skipping ${p##*/}: already in $pkg $srcver"
+			continue
+		fi
 		echo "$MBP_NAME: applying ${p##*/}"
 		patch -p1 -d "$here/build" --forward --batch < "$p"
 	done

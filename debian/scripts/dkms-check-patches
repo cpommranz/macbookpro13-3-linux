@@ -34,6 +34,14 @@ tar -xjf "$tarball" -C "$work" "${members[@]}" 2>/dev/null || true
 
 echo "dkms-check-patches: $drv: checking ${#patches[@]} patch(es) against $pkg $srcver"
 for p in "${patches[@]}"; do
+	# Same rule as mbp133-dkms-build.sh: a patch already in linux-source is
+	# skipped at build time. Report it, so it can be dropped once no
+	# supported kernel needs it any more.
+	if ! patch -p1 -d "$work/$pkg" --forward --batch --dry-run < "$p" >/dev/null 2>&1 &&
+	   patch -p1 -d "$work/$pkg" -R --batch --dry-run < "$p" >/dev/null 2>&1; then
+		echo "dkms-check-patches: $drv: ${p##*/} is already in $pkg $srcver (skipped at build time)"
+		continue
+	fi
 	if ! out="$(patch -p1 -d "$work/$pkg" --forward --batch --no-backup-if-mismatch < "$p" 2>&1)"; then
 		printf '%s\n' "$out" >&2
 		echo "dkms-check-patches: $drv: ${p##*/} does NOT apply to $pkg $srcver" >&2

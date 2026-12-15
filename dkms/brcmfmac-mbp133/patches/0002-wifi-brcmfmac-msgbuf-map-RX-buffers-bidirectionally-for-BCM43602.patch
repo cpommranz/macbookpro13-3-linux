@@ -20,23 +20,19 @@ Wi-Fi is unusable until the next boot.
 Map the RX pool bidirectionally, as it effectively was before. TX stays
 DMA_TO_DEVICE.
 
+Upstream made the same one-line change ("wifi: brcmfmac: map msgbuf RX
+packet IDs bidirectional", Ubuntu 7.0.0-57 and later). This hunk is kept
+identical to it, without a code comment, so that the DKMS build recognises
+the change as already applied and skips this patch on such kernels.
+
 Signed-off-by: Christian Pommranz <christian@pommranz.de>
 ---
 diff -urN a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c
-@@ -1638,8 +1638,16 @@
- 						     DMA_TO_DEVICE);
+@@ -1639,7 +1639,7 @@
  	if (!msgbuf->tx_pktids)
  		goto fail;
-+	/*
-+	 * Not DMA_FROM_DEVICE: the BCM43602 firmware also reads from the
-+	 * posted RX, event and ioctl response buffers. With an IOMMU a
-+	 * write-only mapping makes that read fault (DMAR "PTE Read access
-+	 * is not set") and the firmware then stops answering. These
-+	 * buffers were mapped bidirectionally until the direction was
-+	 * stored in the pktids.
-+	 */
  	msgbuf->rx_pktids = brcmf_msgbuf_init_pktids(NR_RX_PKTIDS,
 -						     DMA_FROM_DEVICE);
 +						     DMA_BIDIRECTIONAL);
